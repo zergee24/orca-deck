@@ -1,0 +1,1131 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { chromium } from 'playwright-core'
+import { Access } from '../server/access.ts'
+import { Deck } from '../server/deck.ts'
+import { Web } from '../server/http.ts'
+import { TelemetrySampler } from '../server/telemetry.ts'
+import { bot, stub, worktree } from './fixtures.ts'
+
+const directory = mkdtempSync(join(tmpdir(), 'deck-browser-'))
+const at = Date.now()
+const agent = (
+  name: string,
+  offset: number,
+  state: string,
+  unread = false,
+  sortAt?: number,
+  extra: Record<string, unknown> = {}
+) => ({
+  terminalHandle: 'term_' + name, displayName: name, state, updatedAt: at - offset, activity: { unread, sortAt }, ...extra
+})
+const active = { id: 'active', name: '运行卡' }
+const fault = { id: 'fault', name: '故障卡' }
+const waitBot = { id: 'waiting', name: '等待卡' }
+const unread = { id: 'unread', name: '未读卡' }
+const empty = { id: 'empty', name: '空闲卡' }
+const home = (owner: typeof bot, agents: ReturnType<typeof agent>[]) =>
+  ({ bot: owner.name, botHome: true, worktreeId: owner.id, agents })
+const mocked = stub([bot, active, fault, waitBot, unread, empty], [
+  home(bot, [
+    agent('needsRunning', 0, 'working', false, undefined, { toolName: 'edit_file', stateStartedAt: at - 3 * 60_000 }),
+    agent('needsError', 1, 'error')
+  ]),
+  home(active, [agent('idle', 0, 'done'), agent('unread', 0, 'done', true), agent('wait', 0, 'waiting'),
+    agent('activeError', 0, 'error'),
+    agent('older', 2000, 'running', true, undefined, { toolName: 'search', stateStartedAt: at - 4 * 60_000 }),
+    agent('newest', 5000, 'working', true, at - 1000, { toolName: 'execute', stateStartedAt: at - 2 * 60_000 })]),
+  home(fault, [agent('fault', 0, 'error')]),
+  home(waitBot, [agent('waitOnly', 0, 'waiting')]),
+  home(unread, [agent('unreadOnly', 0, 'done', true)]),
+  home(empty, []),
+  { workspaceKind: 'git', worktreeId: worktree, displayName: '独立测试工作区', sidebarStatus: 'working', agents: [] }
+], {
+  codex: {
+    status: 'ok', updatedAt: at, session: null,
+    weekly: { usedPercent: 13, windowMinutes: 10080, resetsAt: at + 3 * 86_400_000 }
+  },
+  antigravity: {
+    status: 'ok', updatedAt: at,
+    session: { usedPercent: 6, windowMinutes: 300, resetsAt: at + 3 * 3_600_000 },
+    weekly: { usedPercent: 82, windowMinutes: 10080, resetsAt: at + 2 * 86_400_000 },
+    buckets: [
+      { id: 'gemini-weekly', group: 'Gemini Models', windowName: 'Weekly Limit Remaining', usedPercent: 82, windowMinutes: 10080, resetsAt: at + 2 * 86_400_000 },
+      { id: 'gemini-5h', group: 'Gemini Models', windowName: 'Five Hour Limit Remaining', usedPercent: 6, windowMinutes: 300, resetsAt: at + 3 * 3_600_000 },
+      { id: '3p-weekly', group: 'Claude and GPT models', windowName: 'Weekly Limit Remaining', usedPercent: 27, windowMinutes: 10080, resetsAt: at + 5 * 86_400_000 },
+      { id: '3p-5h', group: 'Claude and GPT models', windowName: 'Five Hour Limit Remaining', usedPercent: 0, windowMinutes: 300, resetsAt: null }
+    ]
+  }
+})
+const access = new Access(directory)
+const deck = new Deck(mocked.cli, directory, () => web.broadcast(), undefined, undefined, new TelemetrySampler({ codexDirs: [], agyDirs: [] }))
+const web = new Web(deck, access, join(process.cwd(), 'dist'), join(directory, 'unused-ca.crt'))
+let origin = ''
+const server = createServer((req, res) => void web.handle({ channel: 'usb', origin }, req, res))
+const browser = await chromium.launch({
+  executablePath: process.env.DECK_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  headless: true
+})
+try {
+  await deck.tick()
+  // Seed realistic active telemetry for top-bar speed capsule & Telemetry inspector assertions
+  deck.snapshot.telemetry = {
+    phase: 'active',
+    totalTokPerSec: 225,
+    byProvider: {
+      codex: { tokPerSec: 138, todayOutput: 182_400, todayInput: 1_240_000, todayCacheRead: 22_800_000, samples: 124 },
+      agy: { tokPerSec: 87, todayOutput: 245_600, todayInput: 2_160_000, todayCacheRead: 31_400_000, samples: 96 }
+    },
+    today: {
+      outputTokens: 428_000,
+      inputTokens: 3_400_000,
+      cacheReadTokens: 54_200_000,
+      cacheHitRate: 94.1,
+      history: Array.from({ length: 15 }, (_, idx) => ({
+        at: at - (14 - idx) * 60_000,
+        tokPerSec: [45, 72, 118, 165, 240, 310, 195, 140, 88, 132, 204, 278, 355, 198, 225][idx]
+      }))
+    },
+    updatedAt: at
+  }
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  origin = 'http://127.0.0.1:' + (server.address() as { port: number }).port
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  await page.addInitScript(() => {
+    let wakeRequests = 0
+    Object.defineProperty(window, 'wakeRequests', { get: () => wakeRequests })
+    Object.defineProperty(navigator, 'wakeLock', { value: { request: async () => {
+      if (++wakeRequests === 1) throw new Error('first request refused')
+      return Object.assign(new EventTarget(), { released: false, release: async () => {} })
+    } } })
+  })
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(origin)
+  await page.getByLabel('配对码').fill(access.pairCode().code)
+  await page.getByRole('button', { name: '配对', exact: true }).click()
+  await page.getByRole('heading', { name: /选哪些？/ }).waitFor()
+  const geometry = await page.evaluate(() => {
+    const deck = document.querySelector('.deck')!
+    const html = document.documentElement
+    return {
+      viewport: [innerWidth, innerHeight], document: [html.scrollWidth, html.scrollHeight],
+      deck: [deck.scrollWidth, deck.scrollHeight], body: document.querySelector('.deck-body')!.getBoundingClientRect().bottom,
+      minButton: Math.min(...[...document.querySelectorAll('button')].filter(b => b.offsetHeight).map(b => b.offsetHeight)),
+      tileName: getComputedStyle(document.querySelector('.tile-name')!).fontSize
+    }
+  })
+  assert.deepEqual(geometry.viewport, [1280, 800])
+  assert.deepEqual(geometry.document, [1280, 800])
+  assert.deepEqual(geometry.deck, [1280, 800])
+  assert(geometry.body <= 800 && geometry.minButton >= 48 && parseFloat(geometry.tileName) >= 22)
+  // Apple HIG geometric alignment & control-family consistency assertions at 1280×800
+  const hig1280 = await page.evaluate(() => {
+    const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect()
+    const rad = (sel: string) => parseFloat(getComputedStyle(document.querySelector(sel)!).borderTopLeftRadius)
+    const brand = rect('.identity')
+    const wallTitle = rect('.wall-title')
+    const firstTile = rect('.bot-tile:first-child')
+    const thirdTile = rect('.bot-tile:nth-child(3)')
+    const autoBar = rect('.auto-bar')
+    const kpi = rect('.kpi-capsule')
+    const speed = rect('.speed-capsule')
+    const quota = rect('.quota-mini')
+    const util = rect('.util-segment')
+    const clock = rect('.clock')
+    const inspector = rect('.inspector')
+    const runningState = document.querySelector('.bot-tile.running .tile-state')!.getBoundingClientRect()
+    const idleState = document.querySelector('.bot-tile.idle .tile-state')!.getBoundingClientRect()
+    const runningTile = document.querySelector('.bot-tile.running')!.getBoundingClientRect()
+    const idleTile = document.querySelector('.bot-tile.idle')!.getBoundingClientRect()
+    return {
+      leftDeltaTile: Math.abs(brand.left - firstTile.left),
+      leftDeltaTitle: Math.abs(brand.left - wallTitle.left),
+      leftDeltaAuto: Math.abs(brand.left - autoBar.left),
+      rightDeltaClock: Math.abs(clock.right - inspector.right),
+      seamDeltaKpi: Math.abs(kpi.right - thirdTile.right),
+      seamDeltaQuota: Math.abs(quota.left - inspector.left),
+      speedClear: speed.left >= brand.right + 4 && speed.right <= kpi.left - 4,
+      topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(util.height)],
+      topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.util-segment')],
+      shellRadii: [rad('.bot-tile'), rad('.inspector'), rad('.needs-panel'), rad('.auto-bar')],
+      needsOuterRad: rad('.needs-panel'),
+      needsInnerRad: rad('.needs-tile'),
+      stateLeftDelta: Math.abs((runningState.left - runningTile.left) - (idleState.left - idleTile.left)),
+      stateCenterDelta: Math.abs(((runningState.top + runningState.bottom) / 2 - runningTile.top) - ((idleState.top + idleState.bottom) / 2 - idleTile.top))
+    }
+  })
+  assert(hig1280.leftDeltaTile <= 1 && hig1280.leftDeltaTitle <= 1 && hig1280.leftDeltaAuto <= 1)
+  assert(hig1280.rightDeltaClock <= 1 && hig1280.seamDeltaKpi <= 1 && hig1280.seamDeltaQuota <= 1)
+  assert.equal(hig1280.speedClear, true)
+  assert.equal(new Set(hig1280.topHeights).size, 1)
+  assert.equal(new Set(hig1280.topRadii).size, 1)
+  assert.equal(new Set(hig1280.shellRadii).size, 1)
+  assert.equal(hig1280.needsOuterRad, 16)
+  assert.equal(hig1280.needsInnerRad, 8)
+  assert(hig1280.stateLeftDelta <= 1 && hig1280.stateCenterDelta <= 1)
+  // Verify pending decision sticky action bar is fully reachable on first paint (zero clipping)
+  const sticky1280 = await page.evaluate(() => {
+    const btn = document.querySelector('.inspector-sticky .primary.amber')!.getBoundingClientRect()
+    const panel = document.querySelector('.inspector')!.getBoundingClientRect()
+    return { top: btn.top, bottom: btn.bottom, panelBottom: panel.bottom, height: btn.height }
+  })
+  assert(sticky1280.height >= 48 && sticky1280.bottom <= sticky1280.panelBottom + 1 && sticky1280.bottom <= 800)
+  // Single pending item spans full width (no half-row whitespace)
+  assert.equal(await page.locator('.needs-grid.single').count(), 1)
+  await page.locator('[data-wake="未取得"]').waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.locator('[data-wake="已锁定"]').waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  assert.equal(await page.evaluate(() => Reflect.get(window, 'wakeRequests')), 2)
+  assert.equal(await page.locator('.kpi.running b').textContent(), '1')
+  assert.equal(await page.locator('.kpi.error b').textContent(), '1')
+  assert(await page.locator('.quota-mini').evaluate(el => el.classList.contains('low')))
+  assert.deepEqual(await page.locator('.quota-mini .mini').evaluateAll(nodes => nodes.map(node => ({
+    text: node.textContent?.trim(),
+    low: node.classList.contains('low'),
+    ok: node.classList.contains('ok'),
+    barLow: node.querySelector('.meter i')?.classList.contains('low') ?? false
+  }))), [
+    { text: 'CODEX周窗87%', low: false, ok: true, barLow: false },
+    { text: 'AGY周窗18%', low: true, ok: false, barLow: true }
+  ])
+  // Feature A: Top-bar iridescent liquid aurora card (dual counter-drifting aurora + Siri plasma orb, zero bars, zero backdrop-filter) + KPI card glow + LIVE · 算力遥测
+  assert.equal(await page.locator('.speed-capsule .speed-val').textContent(), '225')
+  assert.equal(await page.locator('.speed-capsule').getAttribute('data-speed-tier'), 'warm')
+  assert.equal(await page.locator('.speed-bars').count(), 0)
+  const topCardMotion = await page.evaluate(() => {
+    const cap = document.querySelector('.speed-capsule')!
+    const capStyle = getComputedStyle(cap)
+    const before = getComputedStyle(cap, '::before')
+    const auroraB = getComputedStyle(cap.querySelector('.speed-aurora-b')!)
+    const after = getComputedStyle(cap, '::after')
+    const orbCore = getComputedStyle(cap.querySelector('.speed-orb .orb-core')!)
+    const orbSwirl = getComputedStyle(cap.querySelector('.speed-orb .orb-swirl')!)
+    const orbFlare = getComputedStyle(cap.querySelector('.speed-orb .orb-flare')!)
+    const kpiRun = document.querySelector('.kpi.running.active')!
+    const kpiRunBefore = getComputedStyle(kpiRun, '::before')
+    const kpiRunStyle = getComputedStyle(kpiRun)
+    return {
+      beforeName: before.animationName,
+      beforeDur: parseFloat(before.animationDuration),
+      auroraBName: auroraB.animationName,
+      auroraBDur: parseFloat(auroraB.animationDuration),
+      afterName: after.animationName,
+      afterDur: parseFloat(after.animationDuration),
+      orbCoreName: orbCore.animationName,
+      orbSwirlName: orbSwirl.animationName,
+      orbFlareName: orbFlare.animationName,
+      orbCoreDur: parseFloat(orbCore.animationDuration),
+      orbSwirlDur: parseFloat(orbSwirl.animationDuration),
+      backdropFilter: capStyle.backdropFilter,
+      kpiGlowName: kpiRunBefore.animationName,
+      kpiBg: kpiRunStyle.backgroundImage
+    }
+  })
+  assert.equal(topCardMotion.beforeName, 'speed-aurora-drift')
+  assert.equal(topCardMotion.beforeDur, 7.2)
+  assert.equal(topCardMotion.auroraBName, 'speed-aurora-counter')
+  assert.equal(topCardMotion.auroraBDur, 9.2)
+  assert.equal(topCardMotion.afterName, 'speed-prism-sheen')
+  assert.equal(topCardMotion.afterDur, 6.6)
+  assert.equal(topCardMotion.orbCoreName, 'orb-spin-cw')
+  assert.equal(topCardMotion.orbSwirlName, 'orb-spin-ccw')
+  assert.equal(topCardMotion.orbFlareName, 'orb-flare-drift')
+  assert.equal(topCardMotion.orbCoreDur, 5.8)
+  assert.equal(topCardMotion.orbSwirlDur, 8.2)
+  assert.equal(topCardMotion.backdropFilter, 'none')
+  assert.equal(topCardMotion.kpiGlowName, 'kpi-segment-glow')
+  assert.notEqual(topCardMotion.kpiBg, 'none')
+
+  await page.locator('.speed-capsule').click()
+  await page.getByRole('heading', { name: '全军团算力遥测' }).waitFor()
+  assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 算力遥测')
+  assert.equal(await page.locator('.telemetry-hero-val').textContent(), '225')
+  assert.match((await page.locator('.telemetry-channels').textContent())!, /CODEX.*138.*AGY.*87/)
+  assert.match((await page.locator('.odometer-grid').textContent())!, /428\.0K.*94\.1%/)
+  assert.equal(await page.locator('.mini-bar').count(), 15)
+  const heroMotion = await page.evaluate(() => {
+    const hero = document.querySelector('.telemetry-hero-panel')!
+    return {
+      beforeName: getComputedStyle(hero, '::before').animationName,
+      auroraBName: getComputedStyle(hero.querySelector('.speed-aurora-b')!).animationName,
+      afterName: getComputedStyle(hero, '::after').animationName,
+      orbCoreName: getComputedStyle(hero.querySelector('.telemetry-orb .orb-core')!).animationName,
+      orbSwirlName: getComputedStyle(hero.querySelector('.telemetry-orb .orb-swirl')!).animationName
+    }
+  })
+  assert.equal(heroMotion.beforeName, 'speed-aurora-drift')
+  assert.equal(heroMotion.auroraBName, 'speed-aurora-counter')
+  assert.equal(heroMotion.afterName, 'speed-prism-sheen')
+  assert.equal(heroMotion.orbCoreName, 'orb-spin-cw')
+  assert.equal(heroMotion.orbSwirlName, 'orb-spin-ccw')
+
+  // Verify prefers-reduced-motion cleanly disables iridescent liquid aurora, plasma orb & KPI breathing animations
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const reducedMotion = await page.evaluate(() => {
+    const cap = document.querySelector('.speed-capsule')!
+    const hero = document.querySelector('.telemetry-hero-panel')!
+    const kpiRun = document.querySelector('.kpi.running.active')!
+    return {
+      capBefore: getComputedStyle(cap, '::before').animationName,
+      capAuroraB: getComputedStyle(cap.querySelector('.speed-aurora-b')!).animationName,
+      capAfter: getComputedStyle(cap, '::after').animationName,
+      capOrb: getComputedStyle(cap.querySelector('.speed-orb .orb-core')!).animationName,
+      heroBefore: getComputedStyle(hero, '::before').animationName,
+      kpiBefore: getComputedStyle(kpiRun, '::before').animationName
+    }
+  })
+  assert.deepEqual(reducedMotion, { capBefore: 'none', capAuroraB: 'none', capAfter: 'none', capOrb: 'none', heroBefore: 'none', kpiBefore: 'none' })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+
+  const telHOverflow1280 = await page.evaluate(() => {
+    const s = document.querySelector('.inspector-scroll')!
+    return s.scrollWidth > s.clientWidth + 1
+  })
+  assert.equal(telHOverflow1280, false)
+
+  await page.locator('.quota-mini').click()
+  await page.getByRole('heading', { name: '模型通道剩余额度' }).waitFor()
+  assert.equal(await page.getByText('顶栏按周窗预警').count(), 1)
+  assert.equal(await page.getByText('Gemini Models').count(), 1)
+  assert.equal(await page.getByText('Claude and GPT models').count(), 1)
+  assert.equal(await page.locator('.quota-hero.low .quota-hero-val').textContent(), '18%')
+  assert.equal(await page.locator('.quota-line.low b').textContent(), '剩 18%')
+  // Verify concentric radii & right-edge alignment in Quota Detail view
+  const quotaHig1280 = await page.evaluate(() => {
+    const rad = (sel: string) => parseFloat(getComputedStyle(document.querySelector(sel)!).borderTopLeftRadius)
+    const val = document.querySelector('.quota-hero.low .quota-hero-val')!.getBoundingClientRect()
+    const meter = document.querySelector('.quota-hero.low .meter')!.getBoundingClientRect()
+    return {
+      shell: rad('.inspector'),
+      panel: rad('.quota-panel'),
+      hero: rad('.quota-hero'),
+      rightDelta: Math.abs(val.right - meter.right)
+    }
+  })
+  assert(quotaHig1280.shell > quotaHig1280.panel && quotaHig1280.panel > quotaHig1280.hero)
+  assert(quotaHig1280.rightDelta <= 1)
+  const card = (name: string) => page.locator('.bot-tile').filter({ hasText: name })
+  assert.deepEqual(
+    await page.locator('.bot-tile .tile-name').evaluateAll(nodes => nodes.map(node => node.textContent?.trim())),
+    [bot.name, active.name, fault.name, waitBot.name, unread.name, empty.name]
+  )
+  assert.match((await card(active.name).locator('.tile-state').textContent())!, /运行中 · 2/)
+  const motion = await page.evaluate(() => {
+    const inspectTile = (cls: string) => {
+      const tile = document.querySelector(`.bot-tile.${cls}`)!
+      const avatar = tile.querySelector(`.bot-avatar.${cls}`)
+      const led = tile.querySelector('.tile-state .led')!
+      const before = getComputedStyle(tile, '::before')
+      const after = getComputedStyle(tile, '::after')
+      const halo = avatar ? getComputedStyle(avatar, '::after') : null
+      const dot = getComputedStyle(led, '::after')
+      return {
+        beforeName: before.animationName,
+        beforeDur: parseFloat(before.animationDuration),
+        afterName: after.animationName,
+        afterDur: parseFloat(after.animationDuration),
+        haloName: halo?.animationName ?? 'none',
+        haloDur: halo ? parseFloat(halo.animationDuration) : 0,
+        dotName: dot.animationName,
+        dotDur: parseFloat(dot.animationDuration),
+        runningCount: tile.getAttribute('data-running-count')
+      }
+    }
+    const parseRgb = (color: string) => {
+      const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+      return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0]
+    }
+    const runningTile = document.querySelector('.bot-tile.running')!
+    const tileStyle = getComputedStyle(runningTile)
+    const deckEl = document.querySelector('.deck')!
+    const deckStyle = getComputedStyle(deckEl)
+    const errorTile = document.querySelector('.bot-tile.error')!
+    const errorLedRgb = parseRgb(getComputedStyle(errorTile.querySelector('.tile-state .led')!).backgroundColor)
+    const lowQuotaRgb = parseRgb(getComputedStyle(document.querySelector('.mini.low strong')!).color)
+    const quotaHeroLowRgb = parseRgb(getComputedStyle(document.querySelector('.quota-hero.low .quota-hero-val')!).color)
+    const quotaLineLowRgb = parseRgb(getComputedStyle(document.querySelector('.quota-line.low b')!).color)
+    return {
+      error: inspectTile('error'),
+      needs: inspectTile('needs'),
+      running: inspectTile('running'),
+      waiting: inspectTile('waiting'),
+      unread: inspectTile('unread'),
+      idle: inspectTile('idle'),
+      auroraLo: parseFloat(tileStyle.getPropertyValue('--aurora-lo')),
+      auroraHi: parseFloat(tileStyle.getPropertyValue('--aurora-hi')),
+      errorLedRgb,
+      lowQuotaRgb,
+      quotaHeroLowRgb,
+      quotaLineLowRgb,
+      phases: [...document.querySelectorAll('.bot-tile')].map(el => getComputedStyle(el).getPropertyValue('--phase').trim()),
+      pixelShift: deckEl.getAttribute('data-pixel-shift'),
+      deckTransition: deckStyle.transitionProperty
+    }
+  })
+  // Error: 2.8s double-beat beacon
+  assert.equal(motion.error.beforeName, 'error-beacon-aurora')
+  assert.equal(motion.error.beforeDur, 2.8)
+  assert.equal(motion.error.afterName, 'error-beacon-sheen')
+  assert.equal(motion.error.afterDur, 2.8)
+  assert.equal(motion.error.haloName, 'error-beacon-halo')
+  assert.equal(motion.error.haloDur, 2.8)
+  assert.equal(motion.error.dotName, 'error-beacon-dot')
+  assert.equal(motion.error.dotDur, 2.8)
+  // Tactical red RGB reserved exclusively for real faults (R high, G low ~74, G > B)
+  assert(motion.errorLedRgb[0] >= 240 && motion.errorLedRgb[1] <= 100 && motion.errorLedRgb[1] > motion.errorLedRgb[2])
+  // Quota low alerts use restrained warm orange (clearly higher G than tactical red) across topbar & quota detail
+  for (const rgb of [motion.lowQuotaRgb, motion.quotaHeroLowRgb, motion.quotaLineLowRgb]) {
+    assert(rgb[0] >= 235 && rgb[1] >= 120 && rgb[1] <= 170 && rgb[2] <= 80)
+    assert(rgb[1] - motion.errorLedRgb[1] >= 45)
+  }
+
+  // Needs: 3.6s warm beckoning pulse
+  assert.equal(motion.needs.beforeName, 'needs-beckon-aurora')
+  assert.equal(motion.needs.beforeDur, 3.6)
+  assert.equal(motion.needs.afterName, 'needs-beckon-sheen')
+  assert.equal(motion.needs.afterDur, 3.6)
+  assert.equal(motion.needs.haloName, 'needs-beckon-halo')
+  assert.equal(motion.needs.haloDur, 3.6)
+  assert.equal(motion.needs.dotName, 'needs-beckon-dot')
+  assert.equal(motion.needs.dotDur, 3.6)
+
+  // Running (2 concurrent sessions): 4.3 / 3.8 / 3.5 / 3.3s tidal flow
+  assert.equal(motion.running.runningCount, '2')
+  assert.equal(motion.running.beforeName, 'aurora-drift')
+  assert.equal(motion.running.beforeDur, 4.3)
+  assert(motion.auroraHi - motion.auroraLo >= 0.6)
+  assert.equal(motion.running.afterName, 'rim-sheen')
+  assert.equal(motion.running.afterDur, 3.8)
+  assert.equal(motion.running.haloName, 'running-halo')
+  assert.equal(motion.running.haloDur, 3.5)
+  assert.equal(motion.running.dotName, 'running-dot')
+  assert.equal(motion.running.dotDur, 3.3)
+
+  // Waiting: 8.0s pendulum mist + 7.2s quiet halo/dot, no rushing top sheen
+  assert.equal(motion.waiting.beforeName, 'waiting-mist-drift')
+  assert.equal(motion.waiting.beforeDur, 8)
+  assert.equal(motion.waiting.afterName, 'none')
+  assert.equal(motion.waiting.haloName, 'waiting-halo')
+  assert.equal(motion.waiting.haloDur, 7.2)
+  assert.equal(motion.waiting.dotName, 'waiting-dot')
+  assert.equal(motion.waiting.dotDur, 7.2)
+
+  // Unread: 6.8s gentle whisper shimmer, no avatar halo
+  assert.equal(motion.unread.beforeName, 'unread-whisper-glow')
+  assert.equal(motion.unread.beforeDur, 6.8)
+  assert.equal(motion.unread.afterName, 'unread-whisper-rim')
+  assert.equal(motion.unread.afterDur, 6.8)
+  assert.equal(motion.unread.haloName, 'none')
+  assert.equal(motion.unread.dotName, 'unread-whisper-dot')
+  assert.equal(motion.unread.dotDur, 6.8)
+
+  // Idle: completely static (zero animations)
+  assert.equal(motion.idle.beforeName, 'none')
+  assert.equal(motion.idle.afterName, 'none')
+  assert.equal(motion.idle.haloName, 'none')
+  assert.equal(motion.idle.dotName, 'none')
+
+  // All 5 non-idle states use unique primary animation names
+  assert.equal(new Set([
+    motion.error.beforeName,
+    motion.needs.beforeName,
+    motion.running.beforeName,
+    motion.waiting.beforeName,
+    motion.unread.beforeName
+  ]).size, 5)
+  assert(new Set(motion.phases).size >= 6)
+  assert.equal(motion.pixelShift, '0,0')
+  assert.match(motion.deckTransition, /transform/)
+
+  // Verify dynamic runningCount pacing across 1, 3, and 5 (capped) running sessions
+  const savedActiveSessions = deck.snapshot.bots.find(b => b.id === active.id)!.sessions
+  const checkRunningTier = async (count: number, expectedText: string, expectedDurs: [number, number, number, number]) => {
+    const targetBot = deck.snapshot.bots.find(b => b.id === active.id)!
+    targetBot.sessions = Array.from({ length: count }, (_, idx) => ({
+      key: `run-tier-${count}-${idx}`,
+      title: `任务 ${idx + 1}`,
+      light: 'running' as const,
+      unread: false,
+      at: at - idx * 1000,
+      revision: `rt-${count}-${idx}`
+    }))
+    web.broadcast()
+    await page.locator(`.bot-tile.running[data-running-count="${count}"]`).waitFor()
+    assert.equal((await card(active.name).locator('.tile-state').textContent())?.trim(), expectedText)
+    const durs = await page.evaluate(() => {
+      const tile = document.querySelector('.bot-tile.running')!
+      return [
+        parseFloat(getComputedStyle(tile, '::before').animationDuration),
+        parseFloat(getComputedStyle(tile, '::after').animationDuration),
+        parseFloat(getComputedStyle(tile.querySelector('.bot-avatar.running')!, '::after').animationDuration),
+        parseFloat(getComputedStyle(tile.querySelector('.tile-state .led')!, '::after').animationDuration)
+      ]
+    })
+    assert.deepEqual(durs, expectedDurs)
+  }
+  await checkRunningTier(1, '运行中', [5.4, 4.8, 4.4, 4.2])
+  await checkRunningTier(3, '运行中 · 3', [3.5, 3.1, 2.8, 2.6])
+  await checkRunningTier(5, '运行中 · 5', [2.8, 2.4, 2.2, 2.0])
+  deck.snapshot.bots.find(b => b.id === active.id)!.sessions = savedActiveSessions
+  web.broadcast()
+  await page.locator('.bot-tile.running[data-running-count="2"]').waitFor()
+
+  const tileStyles = await page.evaluate(() => {
+    const pickStyle = (cls: string) => {
+      const el = document.querySelector(`.bot-tile.${cls}`)!
+      const s = getComputedStyle(el)
+      return { bg: s.backgroundImage, border: s.borderColor }
+    }
+    return {
+      needs: pickStyle('needs'),
+      running: pickStyle('running'),
+      error: pickStyle('error'),
+      waiting: pickStyle('waiting'),
+      unread: pickStyle('unread'),
+      idle: pickStyle('idle')
+    }
+  })
+  assert.equal(new Set(Object.values(tileStyles).map(s => s.bg)).size, 6)
+  assert.equal(new Set(Object.values(tileStyles).map(s => s.border)).size, 6)
+  assert(await card(unread.name).evaluate(el => el.classList.contains('unread')))
+  assert.match((await card(unread.name).locator('.tile-status > :first-child').textContent())!, /空闲/)
+  assert.equal(await card(unread.name).getByText('有更新').count(), 1)
+  await card(unread.name).click()
+  assert.equal(await card(unread.name).getByText('已瞥').count(), 1)
+  assert(await card(unread.name).evaluate(el => el.classList.contains('idle') && !el.classList.contains('unread')))
+  // Once marked glanced, unread card returns to pure static idle (zero animations)
+  assert.deepEqual(await card(unread.name).evaluate(el => [
+    getComputedStyle(el, '::before').animationName,
+    getComputedStyle(el, '::after').animationName
+  ]), ['none', 'none'])
+  assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 空闲')
+  assert(await page.locator('.inspector').evaluate(el => el.classList.contains('accent-sky')))
+  assert.match((await card(empty.name).locator('.tile-foot').textContent())!, /空闲/)
+  await card(empty.name).click()
+  assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 空闲')
+  await card(bot.name).click()
+  assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 待拍板')
+  await card(active.name).click()
+  assert.equal(await card(active.name).evaluate(el => getComputedStyle(el).backgroundImage), tileStyles.running.bg)
+  assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 运行中')
+  assert.deepEqual(await card(active.name).locator('.session-led').evaluateAll(nodes => nodes.map(node => node.classList[1])),
+    ['running', 'running', 'error', 'waiting'])
+  assert.equal(await page.locator('.session-row').first().locator('strong').textContent(), 'newest')
+  // Feature C: Running session row displays natural Chinese micro-action + elapsed duration
+  assert.match((await page.locator('.session-row').first().locator('small').textContent())!, /运行中 · 执行终端命令 · 2m/)
+  let selectedTarget = ''
+  await page.route('**/api/focus', async route => {
+    selectedTarget = route.request().postDataJSON().target
+    await route.fulfill({ json: { message: '隔离切换桩' } })
+  })
+  await page.getByRole('button', { name: '切到 Mac ↗', exact: true }).click()
+  await page.getByText('隔离切换桩').waitFor()
+  assert.equal(selectedTarget, deck.snapshot.bots.find(b => b.id === active.id)?.sessions.find(s => s.title === 'newest')?.focus)
+  await page.locator('.needs-tile').click()
+  await page.getByRole('heading', { name: /选哪些？/ }).waitFor()
+  const first = page.getByRole('button', { name: /甲.*细节甲/ })
+  await first.click()
+  await page.getByRole('button', { name: '乙', exact: true }).click()
+  await page.getByRole('button', { name: '已核对', exact: true }).click()
+  assert.equal(await first.getAttribute('aria-pressed'), 'true')
+  await page.getByRole('button', { name: '核对发送正文' }).click()
+  assert.match((await page.locator('.review pre').textContent())!, /细节甲/)
+  const custom = page.getByLabel('自定义答复').first()
+  await custom.fill('请先补齐资料')
+  assert.equal(await first.getAttribute('aria-pressed'), 'false')
+  assert.equal(await page.locator('.review').count(), 0)
+  await custom.dispatchEvent('compositionstart')
+  await custom.press('Enter')
+  assert(await page.getByRole('button', { name: '核对发送正文' }).isDisabled())
+  await custom.dispatchEvent('compositionend')
+  await page.getByRole('button', { name: '核对发送正文' }).click()
+  const preview = (await page.locator('.review pre').textContent())!
+  const draftText = await custom.inputValue()
+  assert.match(preview, /选哪些？/)
+  assert.match(preview, /请先补齐资料/)
+  assert.doesNotMatch(preview, /细节甲/)
+  const newQuestion = { ...mocked.captured() }
+  assert.equal(newQuestion.calls, 0)
+  await page.clock.install()
+  await page.clock.fastForward(31_000)
+  await page.getByRole('alert').filter({ hasText: '正在自动重连' }).waitFor()
+  const gray = await page.locator('.deck-body').evaluate(el => getComputedStyle(el).filter)
+  assert.match(gray, /grayscale\(1\)/)
+  assert.equal(await page.locator('.deck-body').getAttribute('inert'), '')
+  web.broadcast()
+  await page.locator('.offline-banner').waitFor({ state: 'detached' })
+  // Add a different default item while keeping the selected draft on #1701.
+  const listed = deck.snapshot.items[0]
+  deck.snapshot.items = [{ ...listed, uid: 'new-default', number: 1702, title: '回位后的默认事项' }, listed]
+  web.broadcast()
+  await page.getByText('回位后的默认事项').waitFor()
+  async function advance(ms: number) {
+    while (ms > 0) {
+      const step = Math.min(ms, 15_000)
+      await page.clock.runFor(step)
+      web.heartbeat()
+      await page.evaluate(() => new Promise(resolve => {
+        const channel = new MessageChannel()
+        channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(null) }
+        channel.port2.postMessage(null)
+      }))
+      ms -= step
+    }
+  }
+  await advance(46_000)
+  assert.equal(await page.locator('.review pre').textContent(), preview)
+  await page.getByRole('button', { name: '返回编辑' }).click()
+  await advance(46_000)
+  assert.equal(await custom.inputValue(), draftText)
+  await page.getByRole('button', { name: '核对发送正文' }).click()
+  let finishSend!: () => void
+  const held = new Promise<void>(resolve => { finishSend = resolve })
+  await page.route('**/api/items/1701/decide', async route => {
+    await held
+    await route.fulfill({ json: { delivery: { state: 'failed' } } })
+  })
+  await page.getByRole('button', { name: '确认转交 Bot' }).click()
+  await page.getByText('发送中', { exact: true }).waitFor()
+  await advance(46_000)
+  assert.equal(await page.getByText('发送中', { exact: true }).count(), 1)
+  finishSend()
+  await page.getByText('投递被拒绝，可核对后重新确认').waitFor()
+  await custom.fill('')
+  await page.getByRole('button', { name: '已核对', exact: true }).click()
+  await advance(44_000)
+  assert.equal(await page.getByRole('heading', { name: '隔离测试事项' }).count(), 1)
+  await advance(2_000)
+  await page.getByRole('heading', { name: '回位后的默认事项' }).waitFor()
+  await page.setViewportSize({ width: 1536, height: 1024 })
+  await page.locator('.needs-tile', { hasText: '隔离测试事项' }).click()
+  await page.locator('.question h2').first().waitFor()
+  const y900 = await page.evaluate(() => {
+    const html = document.documentElement
+    const deck = document.querySelector('.deck')!
+    const stickyBtn = document.querySelector('.inspector-sticky .primary.amber')!.getBoundingClientRect()
+    const inspector = document.querySelector('.inspector')!.getBoundingClientRect()
+    return {
+      document: [html.scrollWidth, html.scrollHeight],
+      deck: [deck.scrollWidth, deck.scrollHeight],
+      scrollFont: parseFloat(getComputedStyle(document.querySelector('.inspector-scroll')!).fontSize),
+      questionFont: parseFloat(getComputedStyle(document.querySelector('.question h2')!).fontSize),
+      metaFont: parseFloat(getComputedStyle(document.querySelector('.inspector-scroll .item-meta')!).fontSize),
+      stickyReachable: stickyBtn.height >= 48 && stickyBtn.bottom <= inspector.bottom + 1 && stickyBtn.bottom <= 1024,
+      needsDouble: document.querySelectorAll('.needs-grid.double .needs-tile').length
+    }
+  })
+  assert.deepEqual(y900.document, [1536, 1024])
+  assert.deepEqual(y900.deck, [1536, 1024])
+  assert(y900.scrollFont >= 18 && y900.questionFont >= 22 && y900.metaFont >= 16)
+  assert.equal(y900.stickyReachable, true)
+  assert.equal(y900.needsDouble, 2)
+  await card(active.name).click()
+  const y900Session = await page.evaluate(() => ({
+    titleFont: parseFloat(getComputedStyle(document.querySelector('.session-row strong')!).fontSize),
+    statusFont: parseFloat(getComputedStyle(document.querySelector('.session-row small')!).fontSize),
+    scrollOverflow: document.querySelector('.inspector-scroll')!.scrollWidth > document.querySelector('.inspector-scroll')!.clientWidth + 1
+  }))
+  assert(y900Session.titleFont >= 18 && y900Session.statusFont >= 15 && !y900Session.scrollOverflow)
+
+  // Real browser swipe paging & anti-misclick assertions (single page + multi-page)
+  const swipeDrag = async (fromX: number, fromY: number, toX: number, toY: number, steps = 8) => {
+    await page.mouse.move(fromX, fromY)
+    await page.mouse.down()
+    for (let i = 1; i <= steps; i++) {
+      await page.mouse.move(
+        fromX + ((toX - fromX) * i) / steps,
+        fromY + ((toY - fromY) * i) / steps,
+      )
+    }
+    await page.mouse.up()
+  }
+
+  // 1) Single-page rubber-band swipe does not error or misclick another card
+  const stageBox = (await page.locator('.bot-stage').boundingBox())!
+  await swipeDrag(stageBox.x + stageBox.width * 0.8, stageBox.y + stageBox.height * 0.5, stageBox.x + stageBox.width * 0.2, stageBox.y + stageBox.height * 0.5)
+  assert.equal(await page.locator('.inspector h1').textContent(), active.name)
+
+  // 2) Expand to 8 bots (2 pages: 6 + 2) including unread cards on both pages
+  const extraUnread1 = {
+    id: 'extra-6', name: '未读六号', slot: 5,
+    sessions: [{ key: 's-extra-6', title: 'sixth', light: 'unread' as const, unread: true, at, revision: 'r6' }],
+  }
+  const extraPage2A = {
+    id: 'extra-7', name: '二页甲', slot: 6,
+    sessions: [{ key: 's-extra-7', title: 'seventh', light: 'unread' as const, unread: true, at, revision: 'r7' }],
+  }
+  const extraPage2B = { id: 'extra-8', name: '二页乙', slot: 7, sessions: [] }
+  deck.snapshot.bots = [...deck.snapshot.bots.filter(b => b.id !== unread.id), extraUnread1, extraPage2A, extraPage2B]
+  web.broadcast()
+  await page.locator('.wall-page').filter({ hasText: '1/2' }).waitFor()
+  assert.equal(await card('未读六号').getByText('有更新').count(), 1)
+  // Wait for single-page rebound transition to settle before measuring resting Y900 alignment
+  await advance(300)
+  // Apple HIG geometric alignment & concentricity verification at Y900 1536×1024 (with multi-page wall controls visible)
+  const higY900 = await page.evaluate(() => {
+    const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect()
+    const rad = (sel: string) => parseFloat(getComputedStyle(document.querySelector(sel)!).borderTopLeftRadius)
+    const brand = rect('.identity')
+    const wallTitle = rect('.wall-title')
+    const firstTile = rect('.bot-tile:first-child')
+    const thirdTile = rect('.bot-tile:nth-child(3)')
+    const autoBar = rect('.auto-bar')
+    const kpi = rect('.kpi-capsule')
+    const speed = rect('.speed-capsule')
+    const quota = rect('.quota-mini')
+    const util = rect('.util-segment')
+    const clock = rect('.clock')
+    const inspector = rect('.inspector')
+    const standalone = rect('.standalone-btn')
+    const pager = rect('.wall-pager')
+    const minBtn = Math.min(...[...document.querySelectorAll('button')].filter(b => b.offsetHeight).map(b => b.offsetHeight))
+    return {
+      minBtn,
+      lines: [brand.left, kpi.right, quota.left, clock.right],
+      leftDeltaTile: Math.abs(brand.left - firstTile.left),
+      leftDeltaTitle: Math.abs(brand.left - wallTitle.left),
+      leftDeltaAuto: Math.abs(brand.left - autoBar.left),
+      rightDeltaClock: Math.abs(clock.right - inspector.right),
+      seamDeltaKpi: Math.abs(kpi.right - thirdTile.right),
+      seamDeltaQuota: Math.abs(quota.left - inspector.left),
+      pagerRightDelta: Math.abs(pager.right - thirdTile.right),
+      speedClear: speed.left >= brand.right + 8 && speed.right <= kpi.left - 8,
+      topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(util.height)],
+      topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.util-segment')],
+      wallHeights: [Math.round(standalone.height), Math.round(pager.height)],
+      wallRadii: [rad('.standalone-btn'), rad('.wall-pager')],
+      shellRadii: [rad('.bot-tile'), rad('.inspector'), rad('.needs-panel'), rad('.auto-bar')],
+      needsOuterRad: rad('.needs-panel'),
+      needsInnerRad: rad('.needs-tile')
+    }
+  })
+  assert(higY900.minBtn >= 48, `minBtn=${higY900.minBtn}`)
+  assert(higY900.leftDeltaTile <= 0.1 && higY900.leftDeltaTitle <= 0.1 && higY900.leftDeltaAuto <= 0.1, JSON.stringify(higY900))
+  assert(higY900.rightDeltaClock <= 0.1 && higY900.seamDeltaKpi <= 0.1 && higY900.seamDeltaQuota <= 0.1 && higY900.pagerRightDelta <= 0.1, JSON.stringify(higY900))
+  console.log(`Y900 HIG 4 vertical lines: ${higY900.lines.map(n => n.toFixed(1) + 'px').join(' / ')} (max delta=${Math.max(higY900.leftDeltaTile, higY900.seamDeltaKpi, higY900.seamDeltaQuota, higY900.rightDeltaClock).toFixed(1)}px)`)
+  assert.equal(higY900.speedClear, true, JSON.stringify(higY900))
+  assert.equal(new Set(higY900.topHeights).size, 1)
+  assert.equal(higY900.topHeights[0], 52)
+  assert.equal(new Set(higY900.topRadii).size, 1)
+  assert.equal(higY900.topRadii[0], 12)
+  assert.equal(new Set(higY900.wallHeights).size, 1)
+  assert.equal(new Set(higY900.wallRadii).size, 1)
+  assert.equal(higY900.wallRadii[0], 12)
+  assert.equal(new Set(higY900.shellRadii).size, 1)
+  assert.equal(higY900.shellRadii[0], 20)
+  assert.equal(higY900.needsOuterRad, 20)
+  assert.equal(higY900.needsInnerRad, 10)
+
+  // 3) Short horizontal drag (>16px, <56px) on unread card suppresses click and does not flip page or mark glanced
+  const sixthBox = (await card('未读六号').boundingBox())!
+  await swipeDrag(sixthBox.x + sixthBox.width * 0.7, sixthBox.y + sixthBox.height * 0.5, sixthBox.x + sixthBox.width * 0.7 - 28, sixthBox.y + sixthBox.height * 0.5, 4)
+  assert.equal(await page.locator('.wall-page').textContent(), '1/2')
+  assert.equal(await page.locator('.inspector h1').textContent(), active.name)
+  assert.equal(await card('未读六号').getByText('有更新').count(), 1)
+
+  // 4) Diagonal drag does not flip page
+  await swipeDrag(stageBox.x + stageBox.width * 0.8, stageBox.y + stageBox.height * 0.25, stageBox.x + stageBox.width * 0.5, stageBox.y + stageBox.height * 0.85)
+  assert.equal(await page.locator('.wall-page').textContent(), '1/2')
+
+  // 5) Left swipe turns 1/2 -> 2/2 without triggering card click or marking unread card glanced
+  await swipeDrag(stageBox.x + stageBox.width * 0.85, stageBox.y + stageBox.height * 0.75, stageBox.x + stageBox.width * 0.15, stageBox.y + stageBox.height * 0.75)
+  await page.locator('.wall-page').filter({ hasText: '2/2' }).waitFor()
+  assert.deepEqual(
+    await page.locator('.bot-tile .tile-name').evaluateAll(nodes => nodes.map(node => node.textContent?.trim())),
+    ['二页甲', '二页乙'],
+  )
+  assert.equal(await page.locator('.inspector h1').textContent(), active.name)
+  assert.equal(await card('二页甲').getByText('有更新').count(), 1)
+
+  // 6) Edge gesture starting at clientX < 36 does not steal OS back gesture / turn page
+  await swipeDrag(16, stageBox.y + stageBox.height * 0.5, 360, stageBox.y + stageBox.height * 0.5)
+  assert.equal(await page.locator('.wall-page').textContent(), '2/2')
+
+  // 7) Boundary left swipe on last page stays at 2/2 and does not misclick page 2 cards
+  await swipeDrag(stageBox.x + stageBox.width * 0.8, stageBox.y + stageBox.height * 0.25, stageBox.x + stageBox.width * 0.2, stageBox.y + stageBox.height * 0.25)
+  assert.equal(await page.locator('.wall-page').textContent(), '2/2')
+  assert.equal(await page.locator('.inspector h1').textContent(), active.name)
+  assert.equal(await card('二页甲').getByText('有更新').count(), 1)
+
+  // 8) Right swipe turns 2/2 -> 1/2 without misclicking cards
+  await swipeDrag(stageBox.x + stageBox.width * 0.15, stageBox.y + stageBox.height * 0.25, stageBox.x + stageBox.width * 0.85, stageBox.y + stageBox.height * 0.25)
+  await page.locator('.wall-page').filter({ hasText: '1/2' }).waitFor()
+  assert.equal(await page.locator('.inspector h1').textContent(), active.name)
+  assert.equal(await card('未读六号').getByText('有更新').count(), 1)
+
+  // 9) Button click and swipe share the exact same page state; touch pointerType also flips cleanly
+  await page.getByRole('button', { name: '下一页 Bot' }).click()
+  await page.locator('.wall-page').filter({ hasText: '2/2' }).waitFor()
+  await page.evaluate(() => {
+    const stage = document.querySelector('.bot-stage')!
+    const rect = stage.getBoundingClientRect()
+    const y = rect.top + rect.height / 2
+    stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: rect.left + 120, clientY: y }))
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: rect.left + 320, clientY: y }))
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: rect.left + 520, clientY: y }))
+  })
+  await page.locator('.wall-page').filter({ hasText: '1/2' }).waitFor()
+  // Normal card tap right after swipe still works immediately
+  await card('未读六号').click()
+  assert.equal(await page.locator('.inspector h1').textContent(), '未读六号')
+  assert.equal(await card('未读六号').getByText('已瞥').count(), 1)
+
+  // Verify no horizontal document overflow occurred during swipe paging
+  const postSwipeOverflow = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
+  assert.deepEqual(postSwipeOverflow, [1536, 1024])
+
+  // Verify capsule pager dot follow-drag linkage responds during mid-drag and resets cleanly on rebound
+  const midDragProgress = await page.evaluate(() => {
+    const stage = document.querySelector('.bot-stage')!
+    const pager = document.querySelector('.wall-pager')! as HTMLElement
+    const rect = stage.getBoundingClientRect()
+    const y = rect.top + rect.height / 2
+    stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 12, pointerType: 'touch', isPrimary: true, clientX: rect.left + 400, clientY: y }))
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 12, pointerType: 'touch', isPrimary: true, clientX: rect.left + 320, clientY: y }))
+    const during = parseFloat(pager.style.getPropertyValue('--drag-progress'))
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 12, pointerType: 'touch', isPrimary: true, clientX: rect.left + 380, clientY: y }))
+    const after = parseFloat(pager.style.getPropertyValue('--drag-progress'))
+    return { during, after }
+  })
+  assert(midDragProgress.during > 0.1 && midDragProgress.after === 0)
+
+  // Verify needs-clear collapses banner, releases vertical space to Bot wall, shows Mac standby console, and handles unverified source safely
+  const stageHeightWithNeeds = (await page.locator('.bot-stage').boundingBox())!.height
+  deck.snapshot.items = []
+  deck.snapshot.deliveries = [
+    { uid: 'd1', number: 9001, botId: active.id, version: 1, lastEventId: 'e1', state: 'processed', at: at - 120_000 },
+    { uid: 'd2', number: 9002, botId: active.id, version: 1, lastEventId: 'e2', state: 'processed', at: at - 60_000 }
+  ]
+  web.broadcast()
+  await page.locator('.needs-panel').waitFor({ state: 'detached' })
+  await page.locator('[data-needs-status="clear"]').waitFor()
+  await page.locator('[data-wall-needs="clear"]').waitFor()
+  // Click top-bar needs KPI to verify Mac · 值守 3-section standby control center
+  await page.locator('.kpi-needs').click()
+  await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
+  assert.equal(await page.locator('.standby-console .focus-card.alert-low').count(), 1)
+  assert.equal(await page.locator('.standby-console .focus-card.alert-low .led.quota-low').count(), 1)
+  assert.equal(await page.locator('.standby-console .focus-card.alert-low .led.error').count(), 0)
+  const standbyQuotaColors = await page.evaluate(() => {
+    const parseRgb = (color: string) => {
+      const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+      return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0]
+    }
+    return {
+      eyebrow: parseRgb(getComputedStyle(document.querySelector('.standby-console .focus-eyebrow.low')!).color),
+      led: parseRgb(getComputedStyle(document.querySelector('.standby-console .focus-card.alert-low .led.quota-low')!).backgroundColor)
+    }
+  })
+  assert(standbyQuotaColors.eyebrow[0] >= 235 && standbyQuotaColors.eyebrow[1] >= 120 && standbyQuotaColors.eyebrow[1] <= 170)
+  assert(standbyQuotaColors.led[0] >= 235 && standbyQuotaColors.led[1] >= 100 && standbyQuotaColors.led[1] <= 165)
+  assert.equal(await page.locator('.standby-console .active-bot-row').count(), 2)
+  assert.equal(await page.locator('.standby-console .receipt-timeline .timeline-item').count(), 2)
+  // Feature C: Active bots show live Chinese micro-actions + elapsed duration (never static "运行中 · N 个会话")
+  const activeRowTexts = await page.locator('.standby-console .active-bot-row small').allTextContents()
+  assert(activeRowTexts.some(t => /2 路并行 · .* · \d+m/.test(t)), JSON.stringify(activeRowTexts))
+  assert(activeRowTexts.some(t => /正在修改代码 · \d+m/.test(t)), JSON.stringify(activeRowTexts))
+  assert(activeRowTexts.every(t => !/个会话/.test(t)), JSON.stringify(activeRowTexts))
+
+  // Feature B: Stalled session (>6m silent) shows amber badge on card (not red fault) and floats to top of ACTIVE & Bot detail
+  const savedActiveForStall = deck.snapshot.bots.find(b => b.id === active.id)!.sessions
+  deck.snapshot.bots.find(b => b.id === active.id)!.sessions = [
+    {
+      key: 'term_stalled_demo',
+      title: '疑似卡顿会话',
+      light: 'running',
+      unread: false,
+      at: at - 8 * 60_000,
+      startedAt: at - 12 * 60_000,
+      activityAt: at - 8 * 60_000,
+      stalled: true,
+      toolName: 'execute',
+      actionLabel: '正在执行终端命令',
+      revision: 'stalled-1',
+      focus: savedActiveForStall[0]?.focus
+    },
+    ...savedActiveForStall
+  ]
+  web.broadcast()
+  await page.locator('.bot-tile.running [data-stall-badge="true"]').waitFor()
+  assert.match((await card(active.name).locator('[data-stall-badge="true"]').textContent())!, /疑似卡顿 · \d+m/)
+  // Must stay running (not escalated to red error) and error KPI stays unchanged at 1
+  assert(await card(active.name).evaluate(el => el.classList.contains('running') && !el.classList.contains('error')))
+  assert.equal(await page.locator('.kpi.error b').textContent(), '1')
+  // Stalled bot floats to very first row in Mac · 值守 ACTIVE list
+  assert.equal(await page.locator('.standby-console .active-bot-row').first().getAttribute('data-stalled'), 'true')
+  assert.match((await page.locator('.standby-console .active-bot-row').first().locator('small').textContent())!, /疑似卡顿 · \d+m 无进展/)
+  // Clicking the stalled bot shows stalled session first in Bot detail
+  await card(active.name).click()
+  assert.equal(await page.locator('.session-row').first().locator('strong').textContent(), '疑似卡顿会话')
+  assert.match((await page.locator('.session-row').first().locator('small').textContent())!, /疑似卡顿 · \d+m 无进展/)
+  // Restore active sessions and return to standby
+  deck.snapshot.bots.find(b => b.id === active.id)!.sessions = savedActiveForStall
+  web.broadcast()
+  await page.locator('.kpi-needs').click()
+  await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
+
+  // Verify clicking low-quota focus card jumps to Quota detail, then back to standby
+  await page.locator('.standby-console .focus-card.alert-low').click()
+  await page.getByRole('heading', { name: '模型通道剩余额度' }).waitFor()
+  const quotaHigY900 = await page.evaluate(() => {
+    const rad = (sel: string) => parseFloat(getComputedStyle(document.querySelector(sel)!).borderTopLeftRadius)
+    const val = document.querySelector('.quota-hero.low .quota-hero-val')!.getBoundingClientRect()
+    const meter = document.querySelector('.quota-hero.low .meter')!.getBoundingClientRect()
+    return {
+      shell: rad('.inspector'),
+      panel: rad('.quota-panel'),
+      hero: rad('.quota-hero'),
+      rightDelta: Math.abs(val.right - meter.right)
+    }
+  })
+  assert.equal(quotaHigY900.shell, 20)
+  assert.equal(quotaHigY900.panel, 12)
+  assert.equal(quotaHigY900.hero, 8)
+  assert(quotaHigY900.rightDelta <= 1)
+  // Wait for smooth collapse transition then assert Bot wall gained vertical space
+  await advance(400)
+  const stageHeightCleared = (await page.locator('.bot-stage').boundingBox())!.height
+  assert(stageHeightCleared > stageHeightWithNeeds + 40)
+  // Unverified items source must show 待核, never green clear
+  deck.snapshot.sources.items.failed = true
+  web.broadcast()
+  await page.locator('[data-needs-status="unverified"]').waitFor()
+  await page.locator('[data-wall-needs="unverified"]').waitFor()
+  assert.equal(await page.locator('[data-needs-status="clear"]').count(), 0)
+  deck.snapshot.sources.items.failed = false
+  web.broadcast()
+  await page.locator('[data-needs-status="clear"]').waitFor()
+
+  // Verify privacy mask hides sensitive text & inspector details
+  await page.getByRole('button', { name: '隐私' }).click()
+  await page.getByText('隐私遮罩已开启').waitFor()
+  const hiddenTileName = await page.locator('.bot-tile .tile-name').first().evaluate(el => getComputedStyle(el).visibility)
+  assert.equal(hiddenTileName, 'hidden')
+  await page.getByRole('button', { name: '隐私' }).click()
+  await page.locator('.privacy-shield').waitFor({ state: 'detached' })
+
+  // Verify ambient mode keeps all active semantic animations alive & OLED pixel shift advances smoothly without overflow
+  deck.snapshot.idle = true
+  web.broadcast()
+  const shiftBefore = await page.locator('.deck').getAttribute('data-pixel-shift')
+  await advance(185_000)
+  const ambientAndShift = await page.evaluate(() => {
+    const deckEl = document.querySelector('.deck')!
+    const runningTile = document.querySelector('.bot-tile.running')!
+    const errorTile = document.querySelector('.bot-tile.error')!
+    const waitingTile = document.querySelector('.bot-tile.waiting')!
+    const tileStyle = getComputedStyle(runningTile)
+    return {
+      isAmbient: deckEl.classList.contains('ambient'),
+      shiftAfter: deckEl.getAttribute('data-pixel-shift'),
+      transform: getComputedStyle(deckEl).transform,
+      auroraState: getComputedStyle(runningTile, '::before').animationPlayState,
+      sheenState: getComputedStyle(runningTile, '::after').animationPlayState,
+      speedAuroraState: getComputedStyle(document.querySelector('.speed-capsule')!, '::before').animationPlayState,
+      errorState: getComputedStyle(errorTile, '::before').animationPlayState,
+      waitingState: getComputedStyle(waitingTile, '::before').animationPlayState,
+      auroraLo: parseFloat(tileStyle.getPropertyValue('--aurora-lo')),
+      auroraHi: parseFloat(tileStyle.getPropertyValue('--aurora-hi')),
+      sheenHi: parseFloat(tileStyle.getPropertyValue('--sheen-hi')),
+      haloHi: parseFloat(tileStyle.getPropertyValue('--halo-hi')),
+      docSize: [document.documentElement.scrollWidth, document.documentElement.scrollHeight]
+    }
+  })
+  assert.equal(ambientAndShift.isAmbient, true)
+  assert.notEqual(ambientAndShift.shiftAfter, shiftBefore)
+  assert.notEqual(ambientAndShift.transform, 'none')
+  assert.equal(ambientAndShift.auroraState, 'running')
+  assert.equal(ambientAndShift.sheenState, 'running')
+  assert.equal(ambientAndShift.speedAuroraState, 'running')
+  assert.equal(ambientAndShift.errorState, 'running')
+  assert.equal(ambientAndShift.waitingState, 'running')
+  assert(ambientAndShift.auroraHi - ambientAndShift.auroraLo >= 0.5)
+  assert(ambientAndShift.sheenHi >= 0.7 && ambientAndShift.haloHi >= 0.7)
+  assert.deepEqual(ambientAndShift.docSize, [1536, 1024])
+
+  // Verify clicking a fault bot acknowledges its old error, clears red tile & topbar count, keeps red dot in list, and re-alerts on newer error
+  deck.snapshot.idle = false
+  web.broadcast()
+  assert.equal(await page.locator('.kpi.error b').textContent(), '1')
+  assert(await card(fault.name).evaluate(el => el.classList.contains('error')))
+  await card(fault.name).click()
+  assert(await card(fault.name).evaluate(el => !el.classList.contains('error') && el.classList.contains('idle')))
+  assert.equal(await page.locator('.kpi.error').count(), 0)
+  assert.equal(await page.locator('.kpi:has-text("故障") b').textContent(), '0')
+  assert.equal(await page.locator('[data-error-acked="true"]').textContent(), '已确认故障')
+  assert.equal(await page.locator('.session-row .led.error').count(), 1)
+  const storedAck = await page.evaluate(() => JSON.parse(localStorage.getItem('deck:acked-errors') ?? '{}'))
+  assert(typeof storedAck[fault.id] === 'number' && storedAck[fault.id] >= at)
+  // Newer failure on the same bot immediately turns card and topbar KPI red again
+  const faultBot = deck.snapshot.bots.find(b => b.id === fault.id)!
+  faultBot.sessions = [
+    { key: 'term_fault_new', title: '新故障会话', light: 'error', unread: false, at: at + 60_000, revision: String(at + 60_000) },
+    ...faultBot.sessions
+  ]
+  web.broadcast()
+  await page.locator('.kpi.error b').filter({ hasText: '1' }).waitFor()
+  assert(await card(fault.name).evaluate(el => el.classList.contains('error')))
+
+  // Compact landscape verification for iPlay 40 (1143×686 @ 280dpi & 1000×600 @ 320dpi)
+  const verifyCompactViewport = async (width: number, height: number) => {
+    await page.setViewportSize({ width, height })
+    // 1) Standby (0 pending items) + 3×2 Bot wall + topbar alignment + Mac · 值守
+    await page.locator('.kpi-needs').click()
+    await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
+    const standbyCheck = await page.evaluate(({ w, h }) => {
+      const html = document.documentElement
+      const deckEl = document.querySelector('.deck')!
+      const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect()
+      const rad = (sel: string) => parseFloat(getComputedStyle(document.querySelector(sel)!).borderTopLeftRadius)
+      const tiles = [...document.querySelectorAll('.bot-tile')]
+      const brand = rect('.identity')
+      const speed = rect('.speed-capsule')
+      const kpi = rect('.kpi-capsule')
+      const quota = rect('.quota-mini')
+      const util = rect('.util-segment')
+      const clock = rect('.clock')
+      const inspector = rect('.inspector')
+      const autoBar = rect('.auto-bar')
+      const standalone = rect('.standalone-btn')
+      const pager = rect('.wall-pager')
+      const scrollEl = document.querySelector('.inspector-scroll')!
+      const tileClipped = tiles.some(t => {
+        const tr = t.getBoundingClientRect()
+        return [...t.children].some(c => {
+          const cr = c.getBoundingClientRect()
+          return cr.top < tr.top - 1 || cr.bottom > tr.bottom + 1 || cr.left < tr.left - 1 || cr.right > tr.right + 1
+        })
+      })
+      const maxTileBottom = Math.max(...tiles.map(t => t.getBoundingClientRect().bottom))
+      return {
+        doc: [html.scrollWidth, html.scrollHeight],
+        deck: [deckEl.scrollWidth, deckEl.scrollHeight],
+        tilesCount: tiles.length,
+        tileOverflow: tileClipped,
+        tilesAboveAuto: maxTileBottom <= autoBar.top + 1,
+        autoInside: autoBar.bottom <= h + 1,
+        topSingleRow: Math.abs(speed.top - kpi.top) <= 1 && Math.abs(kpi.top - quota.top) <= 1 && Math.abs(kpi.top - util.top) <= 1 && Math.abs(kpi.top - clock.top) <= 1,
+        speedClear: speed.left >= brand.right + 4 && speed.right <= kpi.left - 4,
+        topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(util.height)],
+        topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.util-segment')],
+        wallHeights: [Math.round(standalone.height), Math.round(pager.height)],
+        wallRadii: [rad('.standalone-btn'), rad('.wall-pager')],
+        rightAlign: Math.abs(clock.right - inspector.right) <= 1 && Math.abs(quota.left - inspector.left) <= 1,
+        inspectorHOverflow: scrollEl.scrollWidth > scrollEl.clientWidth + 1,
+        footVisible: getComputedStyle(document.querySelector('.tile-foot > small')!).display !== 'none',
+        avatarWidth: Math.round(document.querySelector('.bot-tile .bot-avatar')!.getBoundingClientRect().width),
+        tileNameSize: parseFloat(getComputedStyle(document.querySelector('.tile-name')!).fontSize)
+      }
+    }, { w: width, h: height })
+    assert.deepEqual(standbyCheck.doc, [width, height], `${width}x${height} standby doc overflow`)
+    assert.deepEqual(standbyCheck.deck, [width, height], `${width}x${height} standby deck overflow`)
+    assert.equal(standbyCheck.tilesCount, 6)
+    assert.equal(standbyCheck.tileOverflow, false, `${width}x${height} standby tile clip`)
+    assert.equal(standbyCheck.tilesAboveAuto, true)
+    assert.equal(standbyCheck.autoInside, true)
+    assert.equal(standbyCheck.topSingleRow, true)
+    assert.equal(standbyCheck.speedClear, true, `${width}x${height} speed capsule overlap`)
+    assert.equal(new Set(standbyCheck.topHeights).size, 1)
+    assert.equal(new Set(standbyCheck.topRadii).size, 1)
+    assert.equal(new Set(standbyCheck.wallHeights).size, 1)
+    assert.equal(new Set(standbyCheck.wallRadii).size, 1)
+    assert.equal(standbyCheck.rightAlign, true)
+    assert.equal(standbyCheck.inspectorHOverflow, false)
+    assert.equal(standbyCheck.footVisible, true)
+    assert(standbyCheck.avatarWidth >= 42 && standbyCheck.avatarWidth <= 48)
+    assert(standbyCheck.tileNameSize >= 16 && standbyCheck.tileNameSize <= 18)
+
+    // 2) Telemetry & Quota detail views have zero horizontal overflow
+    assert.equal(await page.locator('.speed-capsule .speed-val').textContent(), '225')
+    await page.locator('.speed-capsule').click()
+    await page.getByRole('heading', { name: '全军团算力遥测' }).waitFor()
+    const telHOverflow = await page.evaluate(() => {
+      const s = document.querySelector('.inspector-scroll')!
+      return s.scrollWidth > s.clientWidth + 1
+    })
+    assert.equal(telHOverflow, false, `${width}x${height} telemetry horizontal overflow`)
+
+    await page.locator('.quota-mini').click()
+    await page.getByRole('heading', { name: '模型通道剩余额度' }).waitFor()
+    const quotaHOverflow = await page.evaluate(() => {
+      const s = document.querySelector('.inspector-scroll')!
+      return s.scrollWidth > s.clientWidth + 1
+    })
+    assert.equal(quotaHOverflow, false)
+
+    // 3) Bot session list view has zero horizontal overflow
+    await card(active.name).click()
+    await page.locator('.session-row').first().waitFor()
+    const sessionHOverflow = await page.evaluate(() => {
+      const s = document.querySelector('.inspector-scroll')!
+      return s.scrollWidth > s.clientWidth + 1
+    })
+    assert.equal(sessionHOverflow, false)
+
+    // 4) Expanded 2-item Needs Banner + Pending Decision sticky action bar reachable & zero tile clipping
+    web.heartbeat()
+    deck.snapshot.items = [
+      listed,
+      { ...listed, uid: 'compact-2', number: 1702, title: '紧凑屏待拍板双卡验证事项' }
+    ]
+    web.broadcast()
+    await page.locator('.needs-tile').first().waitFor()
+    await advance(320)
+    await page.locator('.needs-tile').first().click()
+    await page.locator('.inspector-sticky .primary.amber').waitFor()
+    const needsCheck = await page.evaluate(({ w, h }) => {
+      const html = document.documentElement
+      const deckEl = document.querySelector('.deck')!
+      const sticky = document.querySelector('.inspector-sticky .primary.amber')!.getBoundingClientRect()
+      const inspector = document.querySelector('.inspector')!.getBoundingClientRect()
+      const scrollEl = document.querySelector('.inspector-scroll')!
+      const autoBar = document.querySelector('.auto-bar')!.getBoundingClientRect()
+      const tiles = [...document.querySelectorAll('.bot-tile')]
+      const tileOverflow = tiles.some(t => {
+        const tr = t.getBoundingClientRect()
+        return [...t.children].some(c => {
+          const cr = c.getBoundingClientRect()
+          return cr.top < tr.top - 1 || cr.bottom > tr.bottom + 1 || cr.left < tr.left - 1 || cr.right > tr.right + 1
+        })
+      })
+      const maxTileBottom = Math.max(...tiles.map(t => t.getBoundingClientRect().bottom))
+      return {
+        doc: [html.scrollWidth, html.scrollHeight],
+        deck: [deckEl.scrollWidth, deckEl.scrollHeight],
+        stickyReachable: sticky.height >= 40 && sticky.bottom <= inspector.bottom + 1 && sticky.bottom <= h + 1,
+        inspectorHOverflow: scrollEl.scrollWidth > scrollEl.clientWidth + 1,
+        tileOverflow,
+        tilesAboveAuto: maxTileBottom <= autoBar.top + 1,
+        autoInside: autoBar.bottom <= h + 1
+      }
+    }, { w: width, h: height })
+    assert.deepEqual(needsCheck.doc, [width, height], `${width}x${height} needs doc overflow`)
+    assert.deepEqual(needsCheck.deck, [width, height], `${width}x${height} needs deck overflow`)
+    assert.equal(needsCheck.stickyReachable, true, `${width}x${height} sticky button clipped`)
+    assert.equal(needsCheck.inspectorHOverflow, false)
+    assert.equal(needsCheck.tileOverflow, false, `${width}x${height} needs tile clip`)
+    assert.equal(needsCheck.tilesAboveAuto, true)
+    assert.equal(needsCheck.autoInside, true)
+
+    deck.snapshot.items = []
+    web.broadcast()
+    await page.locator('.needs-panel').waitFor({ state: 'detached' })
+    await advance(320)
+  }
+  await verifyCompactViewport(1143, 686)
+  await verifyCompactViewport(1000, 600)
+
+  assert.equal(mocked.captured().calls, 0)
+  assert.deepEqual(errors, [])
+  console.log('Chrome 1280×800、Y900 1536×1024 与 iPlay 40 (1143×686 & 1000×600) 零溢出、Apple 同心圆角与对齐、48px 触区、全卡状态着色、右栏大字号、滑动翻页与防误触、主色 KPI、灯点与聚焦顺序、未读标记、Wake Lock focus、45s 回位、改字、IME、断线与无真实发送通过')
+} finally {
+  await browser.close()
+  server.closeAllConnections()
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  rmSync(directory, { recursive: true })
+}

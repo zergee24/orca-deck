@@ -1,0 +1,174 @@
+# ORCA DECK
+
+> 面向 macOS + Android 横屏平板的 **Orca** 多智能体副屏中控台（`v0.2.0`）。  
+> **100% 本地运行 · 零云端上传 · 零硬编码密钥 · OLED 全黑低功耗设计**
+
+ORCA DECK 通过本机 Orca CLI、只读 SQLite 与本地增量日志遥测，将 Mac 上的多智能体工作态实时投影到桌面 Android 横屏平板，提供待拍板事项处理、Bot 会话灯墙、液态极光算力遥测、静默卡顿哨兵、实时工具微动作、模型额度监控与自动化任务倒计时，并支持一键唤屏切回 Mac 对应上下文。
+
+---
+
+## 核心特性（v0.2.0）
+
+- **液态极光算力能量核（`tok/s`）与今日里程表**：
+  - 零外部依赖、零网络请求的本地只读增量尾部采样器（`server/telemetry.ts`），按 `inode + size + byteOffset` 增量读取近 24 小时活跃的 Codex 与 Antigravity 会话日志；
+  - 顶栏呼吸位采用纯 GPU `transform/opacity` 驱动的双层反向极光 + 等离子能量球（按吞吐率分 4 档热力光谱：`cool` / `steady` / `warm` / `hot`，支持 `prefers-reduced-motion` 自动静止）；
+  - 点击展开右侧 **「LIVE · 算力遥测」** 面板，查看 Codex / AGY 分通道实时速率、今日输出/输入/缓存命中率里程表及近 15 分钟吞吐柱图。
+- **Bot 会话灯墙与侧边栏同步**：
+  - 只读读取 Orca `profile-state.db`，与 Mac 端 Orca 侧边栏 Bot 排序实时保持一致；
+  - 区分 **待拍板 / 运行中 / 故障 / 等待外部 / 有更新 / 空闲** 6 档状态色与差异化微动效，支持故障点击确认（新故障自动复响）、多页手势滑动翻页与防误触守卫。
+- **运行耗时与静默卡顿哨兵**：
+  - 综合 `stateStartedAt`、`updatedAt` 与活跃 `children` 子代理最新活动时间（避免主代理等待子代理时误报）；
+  - 运行中静默 `≥ 6m` 自动以温和琥珀橙标注 `疑似卡顿`（与红色故障严格区分），并在 `Mac · 值守` 与 Bot 详情置顶便于一键跳转排查。
+- **右栏实时微动作**：
+  - 将运行中会话的 `toolName` 实时映射为自然中文微动作（终端执行、文件读写、代码修改、检索、子代理协调、工具调用与思考生成），多路并发自动汇总。
+- **待拍板事项转交与一键切回 Mac**：
+  - 支持在已配对平板上查看待拍板题目、单选/多选/自定义答复、发送前全文核对与防重投递；
+  - 一键唤屏并聚焦到 Mac 端对应的 Orca 聊天、工作树或终端窗口。
+- **OLED 长时间值守保护**：
+  - 纯黑 L0 底盘、夜间/空闲自动微光模式（Ambient）、每 3 分钟 3px 零均值环形像素平移防烧屏、一键隐私遮罩与 Chrome Screen Wake Lock 屏幕常亮。
+
+---
+
+## 架构与安全设计
+
+ORCA DECK 从架构层坚持 **本地优先、最小权限、零隐私外泄**：
+
+1. **100% 本地运行，零云端上传**：
+   - 服务端仅运行在你的 Mac 本机，只监听当前局域网 IPv4（HTTPS `3721`）与本机回环（USB `127.0.0.1:3722`），不连接任何第三方服务器，不收集或上传任何遥测与业务数据。
+2. **零硬编码密钥，本机按需生成**：
+   - 仓库内不含任何预设密码、API Key、Token、私钥或证书；
+   - TLS 私有根 CA 与服务端证书由 `scripts/certs.sh` 在用户本机按需签发（优先 `mkcert`，回退系统 `openssl`），全部运行状态与证书以 `0700` / `0600` 权限保存在 `~/.config/orca-deck/`。
+3. **纵深认证与严格会话隔离**：
+   - **一次性配对码**：通过本机用户私有 Unix socket（`~/.config/orca-deck/admin.sock`，`0600`）运行 `npm run manage -- pair` 生成，5 分钟过期且仅可使用一次；
+   - **强会话保护**：`HttpOnly` + `SameSite=Strict`（局域网附加 `Secure` 与 `__Host-` 前缀）设备 Cookie、每会话 HMAC CSRF 校验、严格 `Host` 与 `Origin` 同源白名单、请求限流与内容安全策略（CSP）；
+   - **即时撤销**：本机执行 `npm run manage -- revoke <设备ID>` 后立即销毁凭据并主动断开对应平板的 SSE 实时流。
+4. **隐私遮罩**：
+   - 顶栏一键开启隐私遮罩，立即隐藏 Bot 名称、事项正文、会话标题与右栏详情，适合办公桌面常亮摆放。
+
+---
+
+## 环境要求
+
+- **Mac 主机**：macOS（已登录图形会话）
+- **Node.js**：`>= 22`（推荐 **Node 24**，使用内置 `node:sqlite` 只读同步侧边栏排序，并原生执行 TypeScript）
+- **Orca App**：已安装并在本机运行（默认 CLI 路径 `/Applications/Orca.app/Contents/Resources/bin/orca`，可通过 `ORCA_BIN` 覆盖）
+- **Android 平板**：Chrome 或 Chromium 内核浏览器（推荐 Chrome `>= 111`，完整支持 `color-mix()` 与 Wake Lock 屏幕常亮）
+  - **USB 直连模式（推荐）**：Mac 需安装 `adb`（例如 `brew install --cask android-platform-tools`）
+  - **无线局域网模式**：Mac 与平板处于同一局域网即可，**无需 `adb`**
+
+---
+
+## 3 步快速启动与常驻部署
+
+### 第 1 步：克隆仓库并构建
+
+```sh
+git clone https://github.com/zergee24/orca-deck.git
+cd orca-deck
+npm ci && npm run build
+```
+
+### 第 2 步：一键安装 launchd 常驻服务并签发本机证书
+
+```sh
+bash scripts/install-launchd.sh
+```
+
+- 不传参数时自动探测当前 Mac 活跃局域网 IPv4（优先默认路由网卡与 `en0`/`en1`）、自动定位 `node` / `orca` / `adb` 路径，并按当前 `$HOME` 渲染 `~/Library/LaunchAgents/com.orca-deck.plist` 启动登录自启常驻服务。
+- 如需手动指定局域网 IP（以下以 RFC 5737 示例地址 `192.0.2.10` 为例，请替换为你的实际 `<MAC_LAN_IP>`）：
+
+```sh
+bash scripts/install-launchd.sh 192.0.2.10
+```
+
+- 如需仅预览生成的 plist 而不写入系统，可执行 `bash scripts/install-launchd.sh --dry-run`。
+- 若不想注册常驻服务，也可前台直接运行：
+
+```sh
+bash scripts/certs.sh <MAC_LAN_IP>
+ORCA_DECK_LAN=<MAC_LAN_IP> npm start
+```
+
+### 第 3 步：生成配对码并在平板连接
+
+```sh
+npm run manage -- pair
+```
+
+在 5 分钟内于平板 Chrome 打开对应入口并输入配对码：
+
+- **USB 自动保活直连（推荐，免装证书）**：插上 USB 线并开启平板 USB 调试，打开 `http://localhost:3722/` 完成配对（Chrome 将 `localhost` 视为安全上下文，原生支持全屏、PWA 添加到主屏与 Wake Lock 常亮）。
+- **无线局域网 HTTPS**：将本机 `~/.config/orca-deck/certs/ca.crt` 传到平板并在系统设置中安装为受信任 CA 证书（建议核对脚本输出的 SHA-256 指纹），再用 Chrome 打开 `https://<MAC_LAN_IP>:3721/` 配对。
+
+> 若 Mac 更换了局域网 IP，只需重新执行 `bash scripts/certs.sh <新MAC_LAN_IP>` 并重启常驻服务即可。
+
+---
+
+## 多屏横屏适配说明
+
+ORCA DECK 严格遵循 4/8px 空间网格与同心圆角体系，针对三类常见横屏平板分辨率深度调优（全屏均保证零整屏溢出与完整触控热区）：
+
+| 目标设备 / 场景 | CSS 视口参考 | 适配特点 |
+| --- | --- | --- |
+| **Lenovo Legion Y900 等大屏 OLED 平板** | `1536×1024`（高分横屏） | 1 米远距阅读大字号排版、`20px` 外壳与 `10/12px` 同心内层圆角、顶栏并排双列额度尺与 ≥ 48px 触区 |
+| **标准 16:10 横屏平板** | `1280×800` | 经典双栏分屏（左 3×2 Bot 灯墙 + 右实时控制台）、`16px` 外壳圆角、待拍板双卡折叠横幅 |
+| **酷比魔方 iPlay 40 等紧凑横屏平板** | `1143×686`（280dpi） / `1000×600`（320dpi） | 自动激活紧凑横屏断点：单行顶栏不换行、Bot 卡片零裁剪、右栏零横向溢出、待拍板底部吸顶按钮始终可达 |
+
+> 老款 Android 10/11 平板建议将 Chrome 升级至 `>= 111` 以获得完整的 `color-mix()` 语义配色与屏幕常亮能力。
+
+---
+
+## USB `adb` 自动保活说明
+
+服务启动后内置 `AdbKeepalive` 后台巡检（每 10 秒）：
+
+- **复用已有 `adb` server**：自动检测当前已监听的 `adb` 端口（如 `5480` / `5037`），**不另起竞争性守护进程**，避免与 Android Studio 或其他调试工具冲突；
+- **仅转发已授权实体设备**：自动跳过 `emulator-*`、离线及未授权设备，自动建立并恢复 `adb reverse tcp:3722 tcp:3722`；
+- **静默降级**：未安装 `adb` 或未运行 `adb` server 时静默跳过，不影响局域网 HTTPS 通道；
+- 可选环境变量：`ORCA_DECK_ADB_BIN`、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`。
+- 手动单次建立或移除 USB 端口转发：
+
+```sh
+bash scripts/usb-connect.sh <DEVICE_SERIAL>
+adb -s <DEVICE_SERIAL> reverse --remove tcp:3722
+```
+
+---
+
+## 常用维护命令
+
+默认 LaunchAgent label 为 `com.orca-deck`（可通过 `ORCA_DECK_LAUNCHD_LABEL` 自定义）：
+
+```sh
+# 查看服务运行状态
+launchctl print "gui/$(id -u)/com.orca-deck" | grep -E 'state =|pid =|last exit code'
+
+# 查看实时运行日志
+tail -f ~/.config/orca-deck/logs/stdout.log ~/.config/orca-deck/logs/stderr.log
+
+# 重启常驻服务
+launchctl kickstart -k "gui/$(id -u)/com.orca-deck"
+
+# 卸载常驻服务
+launchctl bootout "gui/$(id -u)/com.orca-deck" 2>/dev/null || true
+rm -f ~/Library/LaunchAgents/com.orca-deck.plist
+
+# 本机设备配对与撤销（通过 ~/.config/orca-deck/admin.sock）
+npm run manage -- pair
+npm run manage -- list
+npm run manage -- revoke <DEVICE_ID>
+```
+
+---
+
+## 开发与验证
+
+```sh
+npm run build         # TypeScript 类型检查 + Vite 生产构建
+npm test              # 服务端、遥测、滑动手势与前端状态核心单测
+npm run test:browser  # 无界面 Chrome 多分辨率端到端回归（可设 DECK_TEST_CHROME）
+```
+
+## License
+
+[MIT](./LICENSE) © 2026 zergee24

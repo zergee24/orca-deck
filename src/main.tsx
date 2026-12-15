@@ -1,0 +1,1584 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { makeBody } from '../shared/decision.ts'
+import { compareSessions, deliveryText, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, type Bot, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window } from '../shared/types.ts'
+import {
+  ACKED_ERRORS_KEY, acknowledgeBotError, answers, automationProgress, botLight, botMaxRunningElapsedMs,
+  botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
+  formatCacheHitRate, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
+  isSessionStalled, needsStatusKind, PIXEL_SHIFT_INTERVAL_MS, pixelShiftAt, pickDraft, primaryText, quotaLevel,
+  runningMotionDurations, sessionElapsedMs, sessionSilentMs, speedDisplay, speedMotionDurations, store, stored, summarizeRunningBot,
+  tightestQuotaWindow, tileStateLabel, tileTone, toolActionSessionLabel, worstQuotaLevel,
+  type AckedErrors, type Draft, type NeedsStatusKind
+} from './state.ts'
+import { armClickGuard, classifySwipeAxis, consumeSuppressedClick, createClickGuard, dampedDragOffset, isEdgeGesture, resetClickGuard, resolveSwipe, type SwipeAxis } from './swipe.ts'
+import './style.css'
+
+type Access = { paired: boolean; csrf: string }
+type Selection = { type: 'item'; number: number } | { type: 'bot'; id: string } | { type: 'quota' | 'auto' | 'standalone' | 'needs' | 'telemetry' }
+class ApiError extends Error {
+  status: number; data: any
+  constructor(status: number, data: any) { super(data.error ?? 'Mac 请求失败'); this.status = status; this.data = data }
+}
+async function api<T = any>(path: string, csrf?: string, body?: object, signal?: AbortSignal): Promise<T> {
+  // A timed-out POST is resolved through snapshots or Mac. It is never retried here.
+  const response = await fetch('/api/' + path, {
+    signal: signal ?? AbortSignal.timeout(body ? 90_000 : 30_000),
+    cache: 'no-store',
+    ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf ?? '' }, body: JSON.stringify(body) } : {})
+  })
+  const data = await response.json()
+  if (!response.ok) throw new ApiError(response.status, data)
+  return data
+}
+const shortTime = (at: number) => new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+const age = (now: number, at: number | null) => at === null ? '—' : now - at >= 60_000
+  ? `${Math.floor((now - at) / 60_000)}m` : `${Math.max(0, Math.floor((now - at) / 1000))}s`
+function countdown(now: number, next: number) {
+  const s = Math.max(0, Math.ceil((next - now) / 1000))
+  return s >= 86400 ? `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`
+    : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`
+    : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`
+}
+
+function LockIcon() {
+  return (
+    <svg className="icon-lock" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+      <rect x="3" y="7" width="10" height="7" rx="2" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function EyeIcon({ hidden }: { hidden: boolean }) {
+  return hidden ? (
+    <svg className="icon-seg" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+      <path d="M2.5 2.5l13 13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M7.5 4.2A6.8 6.8 0 0 1 9 4c4 0 6.8 3.2 7.5 5-.4 1-1.3 2.3-2.6 3.3M5 6.4C3.5 7.4 2.7 8.4 2.5 9c.7 1.8 3.5 5 7.5 5 .8 0 1.6-.1 2.3-.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  ) : (
+    <svg className="icon-seg" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+      <path d="M2 9c.8-2 3.6-5 7-5s6.2 3 7 5c-.8 2-3.6 5-7 5s-6.2-3-7-5Z" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="9" cy="9" r="2.2" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  )
+}
+
+function FullscreenIcon({ active }: { active: boolean }) {
+  return active ? (
+    <svg className="icon-seg" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+      <path d="M6.5 3.5v3h-3M11.5 3.5v3h3M6.5 14.5v-3h-3M11.5 14.5v-3h3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ) : (
+    <svg className="icon-seg" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+      <path d="M3.5 6.5v-3h3M14.5 6.5v-3h-3M3.5 11.5v3h3M14.5 11.5v3h-3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function useWake(enabled: boolean) {
+  const [state, setState] = useState('未申请')
+  useEffect(() => {
+    if (!enabled) return
+    if (!window.isSecureContext || !navigator.wakeLock) { setState('不可用'); return }
+    let disposed = false
+    let pending = false
+    let lock: WakeLockSentinel | undefined
+    async function acquire() {
+      if (disposed || pending || document.visibilityState !== 'visible' || (lock && !lock.released)) return
+      pending = true
+      try {
+        const next = await navigator.wakeLock.request('screen')
+        if (disposed || document.visibilityState !== 'visible') { await next.release(); return }
+        lock = next
+        setState(next.released ? '已释放' : '已锁定')
+        next.addEventListener('release', () => { if (!disposed && lock === next) setState('已释放') }, { once: true })
+      } catch { if (!disposed) setState('未取得') }
+      finally { pending = false }
+    }
+    function visibility() {
+      if (document.visibilityState === 'visible') void acquire()
+      else if (lock && !lock.released) void lock.release()
+    }
+    const focus = () => { void acquire() }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('focus', focus)
+    void acquire()
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('focus', focus)
+      void lock?.release()
+    }
+  }, [enabled])
+  return state
+}
+
+function Pair({ access, onPair }: { access: Access; onPair: (access: Access) => void }) {
+  const [code, setCode] = useState(() => {
+    const fragment = new URLSearchParams(location.hash.slice(1)).get('pair') ?? ''
+    if (location.hash) history.replaceState(null, '', location.pathname)
+    return fragment
+  })
+  const [label, setLabel] = useState('Y900')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  return <main className="pair">
+    <div className="brand"><i className="led ok" /> ORCA DECK</div>
+    <h1>配对此设备</h1>
+    <p>在 Mac 的 Deck 终端运行 <code>npm run manage -- pair</code>，输入五分钟内有效的一次性代码。</p>
+    <form onSubmit={async event => {
+      event.preventDefault()
+      if (busy) return
+      setBusy(true); setError('')
+      try { onPair(await api<Access>('pair', access.csrf, { code, label })) }
+      catch (error) { setError(error instanceof ApiError ? error.message : '配对请求中断，请重新载入检查设备状态') }
+      finally { setBusy(false) }
+    }}>
+      <label>配对码<input autoComplete="off" value={code} maxLength={12} onChange={event => setCode(event.target.value.toUpperCase())} /></label>
+      <label>设备名称<input value={label} maxLength={48} onChange={event => setLabel(event.target.value)} /></label>
+      <button className="btn-secondary pair-submit" disabled={busy || !/^[\dA-F]{12}$/.test(code)}>{busy ? '正在配对' : '配对'}</button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+    <details><summary>Y900 安装与连接</summary>
+      <p>局域网先从 Mac 取得并核对根证书指纹，在 Android 设置搜索「安装 CA 证书」，选取证书后用 Chrome 重开 HTTPS 地址。</p>
+      {location.protocol === 'https:' && <a className="touch" href="/ca.crt" download>下载 Deck 根证书</a>}
+      <p>USB 连接使用 Mac 的 adb reverse，再于 Chrome 打开 <code>http://localhost:3722</code>。配对后可从 Chrome 菜单安装到主屏幕。</p>
+    </details>
+  </main>
+}
+
+function App() {
+  const [access, setAccess] = useState<Access>()
+  const [snapshot, setSnapshot] = useState<Snapshot>()
+  const [last, setLast] = useState(Date.now())
+  const [now, setNow] = useState(Date.now())
+  const [privacy, setPrivacy] = useState(() => stored('deck:privacy', false))
+  const [selection, setSelection] = useState<Selection>()
+  const [page, setPage] = useState(0)
+  const [needsPage, setNeedsPage] = useState(0)
+  const [dragPhase, setDragPhase] = useState<'idle' | 'dragging' | 'rebounding'>('idle')
+  const [pageMotion, setPageMotion] = useState<{ direction: -1 | 0 | 1; token: number }>({ direction: 0, token: 0 })
+  const [toast, setToast] = useState('')
+  const mountedAt = useRef(Date.now())
+  const [full, setFull] = useState(Boolean(document.fullscreenElement))
+  const [glanced, setGlanced] = useState<Record<string, string>>(() => stored('deck:glanced', {}))
+  const [ackedErrors, setAckedErrors] = useState<AckedErrors>(() => stored<AckedErrors>(ACKED_ERRORS_KEY, {}))
+  const ackedErrorsRef = useRef(ackedErrors)
+  ackedErrorsRef.current = ackedErrors
+  const [pulse, setPulse] = useState<{ needs: boolean; faults: string[]; at: number }>()
+  const [ritual, setRitual] = useState<{ kind: 'arrive' | 'clear'; at: number }>()
+  const previous = useRef<{ items: Set<string>; faults: Set<string>; count: number }>(undefined)
+  const activity = useRef(Date.now())
+  const returnPaused = useRef(false)
+  const pauseReturn = useCallback((paused: boolean) => {
+    if (!paused && returnPaused.current) activity.current = Date.now()
+    returnPaused.current = paused
+  }, [])
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const reboundTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const gridRef = useRef<HTMLElement>(null)
+  const pagerRefEl = useRef<HTMLDivElement>(null)
+  const dragOffsetRef = useRef(0)
+  const clickGuard = useRef(createClickGuard())
+  const pagerRef = useRef({ visiblePage: 0, totalPages: 1, offline: false })
+  const gestureRef = useRef<{
+    source: 'pointer' | 'touch'
+    id: number
+    startX: number
+    startY: number
+    startTime: number
+    lastX: number
+    lastY: number
+    axis: SwipeAxis
+    width: number
+  } | null>(null)
+  const wake = useWake(access?.paired === true)
+  const offline = isOffline(now, last)
+  const initialBoot = useRef(false)
+  const scroll = useRef<HTMLDivElement>(null)
+
+  const syncPagerProgress = useCallback((progress: number) => {
+    const el = pagerRefEl.current
+    if (!el) return
+    el.style.setProperty('--drag-progress', progress.toFixed(3))
+    el.style.setProperty('--drag-stretch', (1 + Math.abs(progress) * 0.24).toFixed(3))
+  }, [])
+
+  const goToPage = useCallback((nextPage: number, direction: -1 | 1) => {
+    const { visiblePage: current, totalPages: total } = pagerRef.current
+    const clamped = Math.max(0, Math.min(total - 1, nextPage))
+    if (clamped === current) return
+    activity.current = Date.now()
+    clearTimeout(reboundTimer.current)
+    dragOffsetRef.current = 0
+    syncPagerProgress(0)
+    setDragPhase('idle')
+    setPage(clamped)
+    setPageMotion(old => ({ direction, token: old.token + 1 }))
+  }, [syncPagerProgress])
+
+  const finishRebound = useCallback(() => {
+    clearTimeout(reboundTimer.current)
+    dragOffsetRef.current = 0
+    syncPagerProgress(0)
+    setDragPhase('idle')
+  }, [syncPagerProgress])
+
+  const startRebound = useCallback(() => {
+    clearTimeout(reboundTimer.current)
+    syncPagerProgress(0)
+    if (Math.abs(dragOffsetRef.current) < 0.5) {
+      dragOffsetRef.current = 0
+      setDragPhase('idle')
+      return
+    }
+    dragOffsetRef.current = 0
+    setDragPhase('rebounding')
+    reboundTimer.current = setTimeout(() => {
+      setDragPhase(cur => cur === 'rebounding' ? 'idle' : cur)
+    }, 260)
+  }, [syncPagerProgress])
+
+  const beginGesture = useCallback((source: 'pointer' | 'touch', id: number, clientX: number, clientY: number) => {
+    if (pagerRef.current.offline) return
+    if (gestureRef.current) return
+    resetClickGuard(clickGuard.current)
+    if (isEdgeGesture(clientX, window.innerWidth)) return
+    gestureRef.current = {
+      source,
+      id,
+      startX: clientX,
+      startY: clientY,
+      startTime: Date.now(),
+      lastX: clientX,
+      lastY: clientY,
+      axis: 'undecided',
+      width: stageRef.current?.clientWidth ?? 0,
+    }
+  }, [])
+
+  const moveGesture = useCallback((source: 'pointer' | 'touch', id: number, clientX: number, clientY: number) => {
+    const g = gestureRef.current
+    if (!g || g.source !== source || g.id !== id) return
+    g.lastX = clientX
+    g.lastY = clientY
+    const dx = clientX - g.startX
+    const dy = clientY - g.startY
+    const prevAxis = g.axis
+    g.axis = classifySwipeAxis(g.axis, dx, dy)
+    if (g.axis !== 'horizontal') return
+    const offsetX = dampedDragOffset(dx, pagerRef.current.visiblePage, pagerRef.current.totalPages, g.width)
+    dragOffsetRef.current = offsetX
+    if (prevAxis !== 'horizontal') {
+      clearTimeout(reboundTimer.current)
+      setPageMotion(old => old.direction ? { ...old, direction: 0 } : old)
+      setDragPhase('dragging')
+    }
+    if (gridRef.current) gridRef.current.style.transform = `translate3d(${offsetX}px, 0, 0)`
+    syncPagerProgress(dragDotProgress(offsetX, g.width))
+  }, [syncPagerProgress])
+
+  const endGesture = useCallback((source: 'pointer' | 'touch', id: number, clientX: number, clientY: number, cancelled: boolean) => {
+    const g = gestureRef.current
+    if (!g || g.source !== source || g.id !== id) return
+    gestureRef.current = null
+    if (cancelled) {
+      if (g.axis === 'horizontal') {
+        armClickGuard(clickGuard.current, Date.now())
+        startRebound()
+      }
+      return
+    }
+    const dx = clientX - g.startX
+    const dy = clientY - g.startY
+    const durationMs = Math.max(0, Date.now() - g.startTime)
+    const outcome = resolveSwipe({
+      dx,
+      dy,
+      durationMs,
+      page: pagerRef.current.visiblePage,
+      totalPages: pagerRef.current.totalPages,
+      lockedAxis: g.axis,
+    })
+    if (outcome.suppressClick) armClickGuard(clickGuard.current, Date.now())
+    if (outcome.delta !== 0) {
+      goToPage(outcome.nextPage, outcome.delta)
+    } else if (g.axis === 'horizontal') {
+      startRebound()
+    }
+  }, [goToPage, startRebound])
+
+  const handleStagePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (!event.isPrimary) return
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    beginGesture('pointer', event.pointerId, event.clientX, event.clientY)
+  }, [beginGesture])
+
+  const handleStageTouchStart = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 1) return
+    const touch = event.changedTouches[0]
+    if (!touch) return
+    beginGesture('touch', touch.identifier, touch.clientX, touch.clientY)
+  }, [beginGesture])
+
+  const handleStageClickCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (consumeSuppressedClick(clickGuard.current, Date.now())) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }, [])
+
+  useEffect(() => {
+    const onPointerMove = (event: PointerEvent) => moveGesture('pointer', event.pointerId, event.clientX, event.clientY)
+    const onPointerUp = (event: PointerEvent) => endGesture('pointer', event.pointerId, event.clientX, event.clientY, false)
+    const onPointerCancel = (event: PointerEvent) => endGesture('pointer', event.pointerId, event.clientX, event.clientY, true)
+    const onTouchMove = (event: TouchEvent) => {
+      const g = gestureRef.current
+      if (!g || g.source !== 'touch') return
+      if (event.touches.length > 1) { endGesture('touch', g.id, g.lastX, g.lastY, true); return }
+      const touch = [...event.changedTouches].find(t => t.identifier === g.id)
+      if (touch) moveGesture('touch', touch.identifier, touch.clientX, touch.clientY)
+    }
+    const onTouchEnd = (event: TouchEvent) => {
+      const g = gestureRef.current
+      if (!g || g.source !== 'touch') return
+      const touch = [...event.changedTouches].find(t => t.identifier === g.id)
+      if (touch) endGesture('touch', touch.identifier, touch.clientX, touch.clientY, false)
+    }
+    const onTouchCancel = (event: TouchEvent) => {
+      const g = gestureRef.current
+      if (!g || g.source !== 'touch') return
+      const touch = [...event.changedTouches].find(t => t.identifier === g.id)
+      if (touch) endGesture('touch', touch.identifier, touch.clientX, touch.clientY, true)
+    }
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerCancel)
+    window.addEventListener('touchmove', onTouchMove, { passive: true })
+    window.addEventListener('touchend', onTouchEnd)
+    window.addEventListener('touchcancel', onTouchCancel)
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerCancel)
+      window.removeEventListener('touchmove', onTouchMove)
+      window.removeEventListener('touchend', onTouchEnd)
+      window.removeEventListener('touchcancel', onTouchCancel)
+    }
+  }, [moveGesture, endGesture])
+
+  useEffect(() => {
+    let alive = true
+    async function boot() {
+      if (initialBoot.current) return
+      try {
+        const result = await api<Access>('bootstrap')
+        if (alive) { initialBoot.current = true; setAccess(result) }
+      } catch { /* Subsequent checks can restore the shell connection. */ }
+    }
+    void boot()
+    const timer = setInterval(() => {
+      setNow(Date.now()); void boot()
+    }, 1000)
+    const change = () => setFull(Boolean(document.fullscreenElement))
+    document.addEventListener('fullscreenchange', change)
+    return () => {
+      alive = false; clearInterval(timer); clearTimeout(toastTimer.current); clearTimeout(reboundTimer.current)
+      document.removeEventListener('fullscreenchange', change)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!access?.paired) return
+    const stream = new EventSource('/api/events')
+    const touch = () => { setLast(Date.now()); setNow(Date.now()) }
+    let stopped = false
+    async function synchronize() {
+      try {
+        const result = await api<Access>('bootstrap')
+        if (stopped) return
+        if (!result.paired) { setAccess(result); setSnapshot(undefined); return }
+        setAccess(result)
+      } catch { /* Connection retry is handled by EventSource. */ }
+    }
+    stream.addEventListener('snapshot', event => { touch(); setSnapshot(JSON.parse(event.data)) })
+    stream.addEventListener('heartbeat', touch)
+    stream.addEventListener('revoked', () => {
+      stream.close(); setSnapshot(undefined); setSelection(undefined); initialBoot.current = false; setAccess(undefined)
+    })
+    stream.onopen = () => { void synchronize() }
+    stream.onerror = () => { void synchronize() }
+    return () => { stopped = true; stream.close() }
+  }, [access?.paired])
+
+  useEffect(() => {
+    if (!snapshot) { previous.current = undefined; return }
+    const tsNow = Date.now()
+    const items = new Set(snapshot.items.map(eventKey))
+    const faults = new Set(
+      snapshot.bots.filter(bot => botLight(bot, snapshot.items, ackedErrorsRef.current, tsNow) === 'error').map(bot => bot.id)
+    )
+    if (snapshot.standalone.some(session => isAlertableErrorSession(session, tsNow))) faults.add('standalone')
+    const old = previous.current
+    if (old) {
+      const needs = [...items].some(key => !old.items.has(key))
+      const newFaults = [...faults].filter(key => !old.faults.has(key))
+      const ts = tsNow
+      if (needs || newFaults.length) setPulse({ needs, faults: newFaults, at: ts })
+      if (old.count === 0 && snapshot.items.length > 0) setRitual({ kind: 'arrive', at: ts })
+      else if (old.count > 0 && snapshot.items.length === 0 && snapshot.sources.items.at && !snapshot.sources.items.failed) {
+        setRitual({ kind: 'clear', at: ts })
+      }
+    }
+    previous.current = { items, faults, count: snapshot.items.length }
+    if (snapshot.sources.worktrees.at && !snapshot.sources.worktrees.failed) {
+      const sessions = [...snapshot.bots.flatMap(bot => bot.sessions), ...snapshot.standalone]
+      const revisions = new Map(sessions.filter(session => session.unread).map(session => [session.key, session.revision]))
+      setGlanced(old => {
+        const next = Object.fromEntries(Object.entries(old).filter(([key, revision]) => revisions.get(key) === revision))
+        if (Object.keys(next).length === Object.keys(old).length) return old
+        store('deck:glanced', next); return next
+      })
+    }
+  }, [snapshot])
+
+  useEffect(() => {
+    if (selection && !returnPaused.current && now - activity.current >= 45_000) setSelection(undefined)
+  }, [now, selection])
+
+  const selected = selection ?? (snapshot?.items[0] ? { type: 'item', number: snapshot.items[0].number } : { type: 'needs' })
+  const inspectorKey = JSON.stringify(selected)
+  useEffect(() => { scroll.current?.scrollTo(0, 0) }, [inspectorKey])
+
+  function flash(message: string) {
+    setToast(message)
+    clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(''), 4200)
+  }
+  function pick(next: Selection, sessions?: Session[]) {
+    const ts = Date.now()
+    activity.current = ts
+    setSelection(next)
+    if (sessions) {
+      const marks = Object.fromEntries(sessions.filter(s => s.unread).map(s => [s.key, s.revision]))
+      setGlanced(old => {
+        const nextMarks = { ...old, ...marks }; store('deck:glanced', nextMarks); return nextMarks
+      })
+      if (next.type === 'bot') {
+        const nextAcked = acknowledgeBotError(ackedErrorsRef.current, next.id, sessions, ts)
+        if (nextAcked !== ackedErrorsRef.current) {
+          ackedErrorsRef.current = nextAcked
+          store(ACKED_ERRORS_KEY, nextAcked)
+          setAckedErrors(nextAcked)
+          previous.current?.faults.delete(next.id)
+        }
+      }
+    }
+  }
+  async function focus(target?: string) {
+    if (!target || offline || privacy) return
+    try { flash((await api('focus', access?.csrf, { target })).message) }
+    catch (error) { flash(error instanceof ApiError ? error.message : 'Mac 切换回执未知，请查看 Mac') }
+  }
+
+  if (!access) return <main className="pair"><h1>ORCA DECK</h1><p>{offline ? '连接中断 · 正在自动重连' : '正在连接 Mac'}</p></main>
+  if (!access.paired) return <Pair access={access} onPair={result => { setLast(Date.now()); setAccess(result) }} />
+
+  const items = snapshot?.items ?? []
+  const bots = snapshot?.bots ?? []
+  const stand = snapshot?.standalone ?? []
+  const totalPages = Math.max(1, Math.ceil(bots.length / 6))
+  const visiblePage = Math.min(page, totalPages - 1)
+  pagerRef.current = { visiblePage, totalPages, offline }
+  const pageBots = bots.slice(visiblePage * 6, visiblePage * 6 + 6)
+  const totalNeeds = Math.max(1, Math.ceil(items.length / 2))
+  const visibleNeeds = Math.min(needsPage, totalNeeds - 1)
+  const visibleNeedsSlice = items.slice(visibleNeeds * 2, visibleNeeds * 2 + 2)
+  const next = (snapshot?.automations ?? []).filter(auto => auto.next !== null).sort((a, b) => a.next! - b.next!)[0]
+  const item = selected.type === 'item' ? items.find(i => i.number === selected.number) : undefined
+  const bot = selected.type === 'bot' ? bots.find(b => b.id === selected.id) : undefined
+  const rawSessions = bot?.sessions ?? (selected.type === 'standalone' ? stand : undefined)
+  const sessions = rawSessions
+    ? [...rawSessions].sort((a, b) => {
+      const aStall = isSessionStalled(a, now)
+      const bStall = isSessionStalled(b, now)
+      if (a.light === 'running' && b.light === 'running' && aStall !== bStall) return aStall ? -1 : 1
+      if (a.light === 'running' && b.light === 'running' && aStall && bStall) {
+        return (sessionSilentMs(b, now) ?? 0) - (sessionSilentMs(a, now) ?? 0)
+      }
+      return compareSessions(a, b)
+    })
+    : undefined
+  const focusTarget = item ? item.focus : sessions ? sessions.find(s => s.focus)?.focus
+    : items[0]?.focus ?? [...stand, ...bots.flatMap(b => b.sessions)].sort(compareSessions).find(s => s.focus)?.focus
+  const hasItems = Boolean(snapshot?.sources.items.at)
+  const itemsFailed = Boolean(snapshot?.sources.items.failed)
+  const needsKind: NeedsStatusKind = needsStatusKind(items.length, hasItems, itemsFailed)
+  const partial = snapshot && Object.values(snapshot.sources).some(source => source.failed)
+  const displayNeeds = items.length > 0 || hasItems ? items.length : '—'
+  const ambient = (snapshot?.idle || new Date(now).getHours() < 6) && now - activity.current > 45_000 && !items.length
+  const fresh = snapshot?.sources.worktrees.at ?? null
+  const [x, y] = pixelShiftAt(Math.floor(Math.max(0, now - mountedAt.current) / PIXEL_SHIFT_INTERVAL_MS))
+  const activePulse = pulse && now - pulse.at < 2500 ? pulse : undefined
+  const arriveSweep = ritual?.kind === 'arrive' && now - ritual.at < 2300
+  const clearSettle = ritual?.kind === 'clear' && now - ritual.at < 2000
+  const botLights = new Map(bots.map(b => [b.id, botLight(b, items, ackedErrors, now)]))
+  const botUnread = bot ? bot.sessions.filter(s => s.unread) : []
+  const botSeen = !!botUnread.length && botUnread.every(s => glanced[s.key] === s.revision)
+  const botTone = bot ? tileTone(botLights.get(bot.id)!, botSeen) : undefined
+  const botErrorAcked = bot ? isBotErrorAcked(bot, ackedErrors, now) : false
+  const lights = [...botLights.values()]
+  const runningCount = lights.filter(light => light === 'running').length
+  const errorCount = lights.filter(light => light === 'error').length
+  const allQuotas = snapshot?.quota ?? []
+  const visibleQuotas = allQuotas.slice(0, 2)
+  const quotaBadgeLevel = worstQuotaLevel(visibleQuotas)
+  const autoProg = automationProgress(now, next?.next ?? null)
+  const autoSynced = Boolean(snapshot?.sources.automations.at)
+  const autoTotal = snapshot?.automations.length ?? 0
+  const showFullscreen = document.fullscreenEnabled && !matchMedia('(display-mode: standalone)').matches
+  const telemetry = snapshot?.telemetry ?? emptyTelemetry(now, runningCount > 0 ? 'waiting' : 'idle')
+  const speed = speedDisplay(telemetry)
+  const speedDur = speedMotionDurations(speed.tier)
+  const speedStyle: (React.CSSProperties & Record<string, string | number | undefined>) | undefined = speed.animated ? {
+    '--speed-aurora-dur': `${speedDur.aurora}s`,
+    '--speed-aurora-b-dur': `${speedDur.auroraCounter}s`,
+    '--speed-sheen-dur': `${speedDur.sheen}s`,
+    '--speed-orb-dur': `${speedDur.orb}s`,
+    '--speed-orb-swirl-dur': `${speedDur.orbSwirl}s`
+  } : undefined
+
+  const inspectorAccent = selected.type === 'bot' ? 'accent-sky'
+    : selected.type === 'item' ? 'accent-needs'
+    : selected.type === 'telemetry' ? (speed.animated ? `accent-speed-${speed.tier}` : 'accent-sky')
+    : selected.type === 'quota' && (quotaBadgeLevel === 'low' || quotaBadgeLevel === 'warn') ? `accent-${quotaBadgeLevel}`
+    : ''
+  const inspectorEyebrow =
+    selected.type === 'item' ? 'LIVE · 待拍板' :
+    selected.type === 'bot' ? `LIVE · ${bot ? primaryText(botLights.get(bot.id)!) : 'Bot'}` :
+    selected.type === 'standalone' ? 'LIVE · 独立工作区' :
+    selected.type === 'quota' ? 'LIVE · 模型额度' :
+    selected.type === 'auto' ? 'LIVE · 自动化排程' :
+    selected.type === 'telemetry' ? 'LIVE · 算力遥测' :
+    'LIVE · 值守'
+  const inspectorHeading =
+    item?.title ?? bot?.name ?? ({
+      item: '事项状态已变化',
+      bot: 'Bot 暂不可用',
+      auto: '自动化排程',
+      quota: '模型通道剩余额度',
+      standalone: '独立工作区',
+      telemetry: '全军团算力遥测',
+      needs: 'Mac · 值守'
+    }[selected.type])
+
+  return <main className={`deck ${privacy ? 'private' : ''} ${offline ? 'offline' : ''} ${ambient ? 'ambient' : ''}`}
+    onPointerDown={() => { activity.current = Date.now() }} onKeyDown={() => { activity.current = Date.now() }}
+    onInput={() => { activity.current = Date.now() }}
+    data-pixel-shift={`${x},${y}`}
+    style={{ transform: `translate3d(${x}px, ${y}px, 0)` }}>
+    {offline && <div className="offline-banner" role="alert">离线 {Math.floor((now - last) / 1000)}s · 正在自动重连</div>}
+
+    {/* Module 1: Top Status Bar */}
+    <header className="top">
+      <div className="top-main">
+        <div className="identity">
+          <span className="brand"><i className={`led ${partial || fresh === null ? 'needs' : 'ok'}`} />ORCA DECK</span>
+          <small className="sync-meta">{partial ? '部分未更新' : fresh === null ? '等待首轮采集' : `已同步 · ${age(now, fresh)}`}</small>
+        </div>
+        <button
+          className={`speed-capsule ${speed.tier} ${speed.animated ? 'animated' : ''} ${speed.active ? 'active' : 'dormant'}`}
+          style={speedStyle}
+          aria-pressed={selected.type === 'telemetry'}
+          aria-label={`全军团实时吞吐 ${speed.text} tok/s`}
+          data-speed-phase={telemetry.phase}
+          data-speed-tier={speed.tier}
+          onClick={() => pick({ type: 'telemetry' })}
+        >
+          <span className="speed-aurora-b" aria-hidden="true" />
+          <span className="speed-orb" aria-hidden="true">
+            <i className="orb-core" />
+            <i className="orb-swirl" />
+            <i className="orb-flare" />
+          </span>
+          <b className="speed-val">{speed.text}</b>
+          <span className="speed-unit">tok/s<i className="speed-chev" aria-hidden="true">›</i></span>
+        </button>
+        <div className={`kpi-capsule ${clearSettle ? 'clear-settle' : ''}`}>
+          <button
+            className={`kpi kpi-needs ${items.length > 0 ? 'needs active' : needsKind === 'clear' ? 'ok dormant' : 'unverified dormant'}`}
+            aria-pressed={selected.type === 'needs' || selected.type === 'item'}
+            onClick={() => pick(items[0] ? { type: 'item', number: items[0].number } : { type: 'needs' })}
+          >
+            <b>{displayNeeds}</b>
+            <span className="kpi-copy">
+              <span className="kpi-label">待拍板<i className="kpi-chev" aria-hidden="true">›</i></span>
+              {needsKind === 'clear' && <span className="kpi-badge ok" data-needs-status="clear">✓ 已清</span>}
+              {needsKind === 'unverified' && <span className="kpi-badge unverified" data-needs-status="unverified">待核</span>}
+            </span>
+          </button>
+          <i className="kpi-sep" aria-hidden="true" />
+          <div className={`kpi running ${runningCount > 0 ? 'active' : 'dormant'}`}>
+            <b>{fresh === null ? '—' : runningCount}</b>
+            <span className="kpi-label">运行中</span>
+          </div>
+          <i className="kpi-sep" aria-hidden="true" />
+          <div className={`kpi ${errorCount > 0 ? 'error active' : 'idle dormant'}`}>
+            <b>{fresh === null ? '—' : errorCount}</b>
+            <span className="kpi-label">故障</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="top-side tools">
+        <button className={`quota-mini ${quotaBadgeLevel}`} onClick={() => pick({ type: 'quota' })} aria-pressed={selected.type === 'quota'}>
+          {visibleQuotas.length ? visibleQuotas.map(quota => {
+            const current = tightestQuotaWindow(quota)
+            const level = current?.level ?? 'none'
+            const label = quota.name === 'antigravity' ? 'AGY' : quota.name.toUpperCase()
+            return <div className={`mini ${level}`} key={quota.name}>
+              <span className="mini-head">
+                <span className="mini-ch">{label}</span>
+                {current && <span className="mini-win">{current.label}</span>}
+                <strong>{current ? `${current.window.remaining}%` : '—'}</strong>
+              </span>
+              <Meter window={current?.window ?? null} />
+            </div>
+          }) : <span className="quota-empty">剩余额度 —</span>}
+        </button>
+
+        <div className="util-segment" role="group" aria-label="显示控制">
+          <button
+            className="btn-ghost seg-btn"
+            aria-pressed={privacy}
+            onClick={() => { setPrivacy(!privacy); store('deck:privacy', !privacy) }}
+          >
+            <EyeIcon hidden={privacy} />
+            <span>隐私</span>
+          </button>
+          {showFullscreen && <>
+            <i className="seg-sep" aria-hidden="true" />
+            <button
+              className="btn-ghost seg-btn full-toggle"
+              aria-label={full ? '退出全屏' : '全屏'}
+              aria-pressed={full}
+              onClick={() => void (full ? document.exitFullscreen() : document.documentElement.requestFullscreen())
+                .catch(() => flash('当前浏览器未开启全屏'))}
+            >
+              <FullscreenIcon active={full} />
+            </button>
+          </>}
+        </div>
+
+        <div className="clock">
+          <b>{shortTime(now)}</b>
+          <small className="wake-meta" data-wake={wake}><LockIcon /><span>常亮{wake}</span></small>
+        </div>
+      </div>
+    </header>
+
+    <div className="deck-body" inert={offline}>
+      <section className="wall">
+        <div className="wall-head">
+          {/* Module 2: Collapsible Needs You Banner (0 height when empty) */}
+          <div className={`needs-collapse ${items.length > 0 ? 'open' : ''}`} aria-hidden={items.length === 0}>
+            <div className="needs-collapse-inner">
+              {items.length > 0 && (
+                <section className={`needs-panel needs ${activePulse?.needs ? 'arrival' : ''} ${arriveSweep ? 'sweep' : ''}`}>
+                  <div className="section-head">
+                    <strong>
+                      <i className="led needs" />
+                      <span>待你拍板</span>
+                      <span className="needs-count">{items.length}</span>
+                    </strong>
+                    {totalNeeds > 1 && (
+                      <button className="btn-ghost needs-pager" onClick={() => setNeedsPage((visibleNeeds + 1) % totalNeeds)}>
+                        {visibleNeeds + 1}/{totalNeeds} 下一页 ›
+                      </button>
+                    )}
+                  </div>
+                  <div className={`needs-grid ${visibleNeedsSlice.length === 1 ? 'single' : 'double'}`}>
+                    {visibleNeedsSlice.map(entry => (
+                      <button
+                        className="needs-tile"
+                        aria-pressed={item?.uid === entry.uid}
+                        key={entry.uid}
+                        onClick={() => pick({ type: 'item', number: entry.number })}
+                      >
+                        <strong className="needs-title sensitive">{entry.title}</strong>
+                        <span className="needs-meta sensitive">#{entry.number} · {entry.owner} · {age(now, entry.updatedAt)}</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          </div>
+
+          {/* Module 3: Bot Wall Header & Capsule Pagination */}
+          <div className="wall-nav">
+            <div className="wall-nav-left">
+              <span className="wall-title">Bot 会话</span>
+              <span className="eyebrow wall-count">BOTS · {bots.length}</span>
+              {items.length === 0 && (
+                needsKind === 'clear'
+                  ? <span className="wall-clear-pill ok" data-wall-needs="clear">✓ 已清</span>
+                  : <span className="wall-clear-pill unverified" data-wall-needs="unverified">待核</span>
+              )}
+            </div>
+            <div className="wall-nav-right">
+              {stand.length > 0 && (
+                <button
+                  aria-pressed={selected.type === 'standalone'}
+                  className={`btn-secondary standalone-btn ${activePulse?.faults.includes('standalone') ? 'error arrival' : ''}`}
+                  onClick={() => pick({ type: 'standalone' }, stand)}
+                >
+                  <span>独立工作区</span>
+                  <span className="standalone-num">{stand.length}</span>
+                  <span className="chev" aria-hidden="true">›</span>
+                </button>
+              )}
+              {totalPages > 1 && (
+                <div className={`wall-pager ${dragPhase === 'dragging' ? 'dragging' : ''}`} ref={pagerRefEl}>
+                  <button className="btn-ghost pager-arrow" aria-label="上一页 Bot" disabled={visiblePage === 0} onClick={() => goToPage(visiblePage - 1, -1)}>‹</button>
+                  <div className="pager-dots" aria-hidden="true">
+                    {Array.from({ length: totalPages }, (_, idx) => (
+                      <span key={idx} className={`pager-dot ${idx === visiblePage ? 'active' : ''}`}><i /></span>
+                    ))}
+                  </div>
+                  <span className="wall-page">{visiblePage + 1}/{totalPages}</span>
+                  <button className="btn-ghost pager-arrow" aria-label="下一页 Bot" disabled={visiblePage + 1 === totalPages} onClick={() => goToPage(visiblePage + 1, 1)}>›</button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Benchmark Bot Wall (Preserved Untouched) */}
+        <div
+          className="bot-stage"
+          ref={stageRef}
+          onPointerDown={handleStagePointerDown}
+          onTouchStart={handleStageTouchStart}
+          onClickCapture={handleStageClickCapture}
+          onDragStart={event => event.preventDefault()}
+        >
+          <section
+            key={pageMotion.token}
+            ref={gridRef}
+            className={`bot-grid ${dragPhase === 'dragging' ? 'dragging' : ''} ${dragPhase === 'rebounding' ? 'rebounding' : ''} ${pageMotion.direction === 1 ? 'enter-next' : pageMotion.direction === -1 ? 'enter-prev' : ''}`}
+            aria-label="Bot 灯墙"
+            style={dragPhase === 'dragging' ? { transform: `translate3d(${dragOffsetRef.current}px, 0, 0)` } : dragPhase === 'rebounding' ? { transform: 'translate3d(0px, 0, 0)' } : undefined}
+            onAnimationEnd={event => {
+              if (event.target === event.currentTarget) setPageMotion(old => old.direction ? { ...old, direction: 0 } : old)
+            }}
+            onTransitionEnd={event => {
+              if (event.target === event.currentTarget && event.propertyName === 'transform') finishRebound()
+            }}
+          >
+            {pageBots.map((b, index) => {
+              const unread = b.sessions.filter(s => s.unread)
+              const seen = !!unread.length && unread.every(s => glanced[s.key] === s.revision)
+              const light = botLights.get(b.id)!
+              const tone = tileTone(light, seen)
+              const botRunCount = botRunningCount(b)
+              const maxElapsed = tone === 'running' ? botMaxRunningElapsedMs(b.sessions, now) : null
+              const stalledSilent = tone === 'running' ? botStalledSilentMs(b.sessions, now) : null
+              const elapsedText = maxElapsed !== null ? formatDuration(maxElapsed) : undefined
+              const runDur = tone === 'running' ? runningMotionDurations(botRunCount) : undefined
+              const tileStyle: React.CSSProperties & Record<string, string | number | undefined> = {
+                gridColumn: index % 3 + 1,
+                gridRow: Math.floor(index / 3) + 1,
+                ...(runDur ? {
+                  '--run-aurora-dur': `${runDur.aurora}s`,
+                  '--run-sheen-dur': `${runDur.sheen}s`,
+                  '--run-halo-dur': `${runDur.halo}s`,
+                  '--run-dot-dur': `${runDur.dot}s`
+                } : {})
+              }
+              return <button className={`bot-tile ${tone} ${stalledSilent !== null ? 'has-stall' : ''} ${seen ? 'glanced' : ''} ${activePulse?.faults.includes(b.id) ? 'arrival' : ''}`}
+                data-running-count={tone === 'running' ? Math.max(1, botRunCount) : undefined}
+                data-stalled={stalledSilent !== null ? 'true' : undefined}
+                style={tileStyle}
+                aria-pressed={bot?.id === b.id} key={b.id} onClick={() => pick({ type: 'bot', id: b.id }, b.sessions)}>
+                <span className="tile-status"><span className="tile-state"><i className="led" /> {tileStateLabel(light, botRunCount, elapsedText)}</span>
+                  {stalledSilent !== null
+                    ? <span className="stall-pip" data-stall-badge="true">疑似卡顿 · {formatDuration(stalledSilent)}</span>
+                    : !!unread.length && <span className={`pip ${seen ? 'glanced' : ''}`}>{seen ? '已瞥' : '有更新'}</span>}</span>
+                <span className="tile-hero">
+                  <BotAvatarView bot={b} light={tone} />
+                  <strong className="tile-name sensitive">{b.name}</strong>
+                </span>
+                <span className="tile-foot"><span className="lights">{b.sessions.slice(0, 4).map(s =>
+                  <i key={s.key} className={`session-led ${isSessionStalled(s, now) ? 'stall' : s.light} ${s.unread && glanced[s.key] === s.revision ? 'glanced' : ''}`} />)}
+                  {b.sessions.length > 4 && <small>+{b.sessions.length - 4}</small>}</span>
+                  <small>{tone === 'running' && botRunCount >= 2 && elapsedText
+                    ? `最长 ${elapsedText} · ${b.sessions.length} 会话`
+                    : b.sessions.length ? `近6h · ${b.sessions.length} 个会话` : '空闲'}</small></span>
+              </button>
+            })}
+          </section>
+        </div>
+
+        {/* Module 4: Bottom Automation Ticker */}
+        <button
+          className={`auto-bar ${autoProg ? 'scheduled' : 'empty'} ${autoProg?.imminent ? 'imminent' : ''}`}
+          aria-pressed={selected.type === 'auto'}
+          onClick={() => pick({ type: 'auto' })}
+        >
+          <span className="eyebrow auto-eyebrow">AUTO</span>
+          {next && next.next !== null ? (
+            <>
+              <span className="auto-schedule">
+                {shortTime(next.next)} · {autoProg?.due ? '计划时间到' : `还剩 ${countdown(now, next.next)}`}
+              </span>
+              <span className="auto-name one-line sensitive">{next.name}</span>
+            </>
+          ) : (
+            <span className="auto-empty-text one-line">
+              {!autoSynced ? '等待同步' : autoTotal === 0 ? '暂无已启用任务' : '暂无下次时间'}
+            </span>
+          )}
+          <span className="auto-total">
+            {autoSynced ? (autoTotal === 0 ? '0 项 ›' : `全部 ${autoTotal} 项 ›`) : '— 项 ›'}
+          </span>
+          {autoProg && (
+            <span className={`auto-progress ${autoProg.imminent ? 'imminent' : ''}`} aria-hidden="true">
+              <i style={{ width: `${Math.round(autoProg.ratio * 100)}%` }} />
+            </span>
+          )}
+        </button>
+      </section>
+
+      {/* Module 5: Right Real-Time Inspector Panel */}
+      <aside className={`inspector ${inspectorAccent}`}>
+        <header className="inspector-top">
+          <div className="inspector-head-main">
+            <div className="inspector-eyebrow-row">
+              <span className={`eyebrow inspector-eyebrow ${item ? 'needs' : botTone ?? ''}`}>
+                {(item || bot) && <i className="led" />}
+                <span>{inspectorEyebrow}</span>
+              </span>
+              {bot && botErrorAcked && <span className="acked-error-badge" data-error-acked="true">已确认故障</span>}
+            </div>
+            <div className="inspector-title">
+              {bot && <BotAvatarView bot={bot} light={botTone!} />}
+              <h1 className={item || bot ? 'sensitive' : ''}>{inspectorHeading}</h1>
+            </div>
+          </div>
+          <button
+            className="btn-secondary mac-jump"
+            disabled={!focusTarget || privacy}
+            onClick={() => void focus(focusTarget)}
+          >
+            切到 Mac ↗
+          </button>
+        </header>
+
+        {privacy ? (
+          <div className="inspector-scroll" ref={scroll}>
+            <div className="privacy-shield">
+              <span className="eyebrow">PRIVACY SHIELD</span>
+              <p>隐私遮罩已开启</p>
+              <small>点击顶栏「隐私」恢复详情显示</small>
+            </div>
+          </div>
+        ) : selected.type === 'item' ? (
+          <ItemPane
+            key={selected.number}
+            number={selected.number}
+            listed={item}
+            snapshot={snapshot}
+            csrf={access.csrf}
+            offline={offline}
+            privacy={privacy}
+            focusTarget={focusTarget}
+            onFocusMac={() => void focus(focusTarget)}
+            accept={setSnapshot}
+            flash={flash}
+            pauseReturn={pauseReturn}
+            scrollRef={scroll}
+          />
+        ) : (
+          <div className="inspector-scroll" ref={scroll}>
+            <div className="inspector-view" key={inspectorKey}>
+              {sessions ? (
+                <SessionList sessions={sessions} now={now} onFocus={focus} errorAcked={botErrorAcked} />
+              ) : selected.type === 'telemetry' ? (
+                <TelemetryView telemetry={telemetry} now={now} />
+              ) : selected.type === 'quota' ? (
+                <QuotaView quotas={allQuotas} now={now} />
+              ) : selected.type === 'auto' ? (
+                <AutomationList automations={snapshot?.automations ?? []} synced={autoSynced} now={now} />
+              ) : (
+                <StandbyConsole
+                  bots={bots}
+                  botLights={botLights}
+                  quotas={allQuotas}
+                  deliveries={snapshot?.deliveries ?? []}
+                  needsKind={needsKind}
+                  now={now}
+                  onPickBot={b => pick({ type: 'bot', id: b.id }, b.sessions)}
+                  onPickQuota={() => pick({ type: 'quota' })}
+                />
+              )}
+            </div>
+          </div>
+        )}
+      </aside>
+    </div>
+    {toast && <div className="toast" role="status">{toast}</div>}
+  </main>
+}
+
+function StandbyConsole({ bots, botLights, quotas, deliveries, needsKind, now, onPickBot, onPickQuota }: {
+  bots: Bot[]; botLights: Map<string, Light>; quotas: Quota[]; deliveries: Delivery[];
+  needsKind: NeedsStatusKind; now: number;
+  onPickBot: (bot: Bot) => void; onPickQuota: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const runningEntries = bots
+    .filter(b => botLights.get(b.id) === 'running')
+    .map(b => ({ bot: b, summary: summarizeRunningBot(b.sessions, now) }))
+    .sort((a, b) =>
+      Number(b.summary.stalled) - Number(a.summary.stalled)
+      || (b.summary.silentMs ?? 0) - (a.summary.silentMs ?? 0)
+      || (b.summary.elapsedMs ?? 0) - (a.summary.elapsedMs ?? 0)
+    )
+  const stalledCount = runningEntries.filter(entry => entry.summary.stalled).length
+  const errorBot = bots.find(b => botLights.get(b.id) === 'error')
+  const failedDelivery = [...deliveries].reverse().find(d => d.state === 'failed' || d.state === 'unknown')
+  const latestProcessed = [...deliveries].reverse().find(d => d.state === 'processed')
+
+  const tightestQuota = quotas
+    .map(q => ({ quota: q, tightest: tightestQuotaWindow(q) }))
+    .filter((entry): entry is { quota: Quota; tightest: NonNullable<ReturnType<typeof tightestQuotaWindow>> } => Boolean(entry.tightest))
+    .sort((a, b) => a.tightest.window.remaining - b.tightest.window.remaining)[0]
+  const lowQuota = tightestQuota && (tightestQuota.tightest.level === 'low' || tightestQuota.tightest.level === 'warn') ? tightestQuota : undefined
+
+  const recentAll = deliveries.slice(-10).reverse()
+  const recentShown = expanded ? recentAll : recentAll.slice(0, 5)
+
+  return <div className="standby-console">
+    {/* 1. Top Focus Zone */}
+    <section className="standby-focus">
+      {failedDelivery ? (
+        <div className="focus-card alert-error">
+          <div className="focus-card-head">
+            <span className="eyebrow focus-eyebrow error"><i className="led error" />ATTENTION · 回执待核</span>
+          </div>
+          <strong className="focus-title sensitive">#{failedDelivery.number} · {deliveryText[failedDelivery.state]}</strong>
+          <small className="focus-sub">{age(now, failedDelivery.at)} 前发起 · 请在 Mac 端核对</small>
+        </div>
+      ) : lowQuota ? (
+        <button className={`focus-card interactive alert-${lowQuota.tightest.level}`} onClick={onPickQuota}>
+          <div className="focus-card-head">
+            <span className={`eyebrow focus-eyebrow ${lowQuota.tightest.level}`}>
+              <i className={`led ${lowQuota.tightest.level === 'low' ? 'quota-low' : 'quota-warn'}`} />
+              QUOTA · {lowQuota.tightest.level === 'low' ? '低额预警' : '额度偏紧'}
+            </span>
+            <span className="focus-link">查看额度 ›</span>
+          </div>
+          <strong className="focus-title">
+            {lowQuota.quota.name === 'antigravity' ? 'AGY' : lowQuota.quota.name.toUpperCase()} 剩 {lowQuota.tightest.window.remaining}%
+          </strong>
+          <small className="focus-sub">
+            {lowQuota.tightest.label}最紧{lowQuota.tightest.window.resetsAt ? ` · ${countdown(now, lowQuota.tightest.window.resetsAt)} 后重置` : ''}
+          </small>
+        </button>
+      ) : errorBot ? (
+        <button className="focus-card interactive alert-error" onClick={() => onPickBot(errorBot)}>
+          <div className="focus-card-head">
+            <span className="eyebrow focus-eyebrow error"><i className="led error" />FAULT · 故障关注</span>
+            <span className="focus-link">查看详情 ›</span>
+          </div>
+          <strong className="focus-title sensitive">{errorBot.name}</strong>
+          <small className="focus-sub">存在异常会话 · 点击查看并切换 Mac</small>
+        </button>
+      ) : needsKind === 'unverified' ? (
+        <div className="focus-card neutral">
+          <div className="focus-card-head">
+            <span className="eyebrow focus-eyebrow">PENDING CHECK · 待核</span>
+          </div>
+          <strong className="focus-title">正在核对待拍板清单</strong>
+          <small className="focus-sub">等待 Mac 端返回最新事项快照</small>
+        </div>
+      ) : (
+        <div className="focus-card clear">
+          <div className="focus-card-head">
+            <span className="eyebrow focus-eyebrow ok"><i className="led ok" />CLEAR · 0 待拍板</span>
+          </div>
+          <strong className="focus-title">当前无待拍板事项</strong>
+          <small className="focus-sub sensitive">
+            {latestProcessed ? `上次处理 #${latestProcessed.number} · ${age(now, latestProcessed.at)} 前` : '全部通道与任务运行平稳'}
+          </small>
+        </div>
+      )}
+    </section>
+
+    {/* 2. Middle Active Bots Zone */}
+    <section className="standby-section">
+      <div className="standby-section-head">
+        <span className="eyebrow">ACTIVE · 当前在忙</span>
+        <span className="standby-meta">
+          {stalledCount > 0 ? `${stalledCount} 个疑似卡顿 · ` : ''}{runningEntries.length} 个运行中
+        </span>
+      </div>
+      {runningEntries.length > 0 ? (
+        <div className="list-surface">
+          {runningEntries.map(({ bot: b, summary }) => (
+            <button
+              className={`active-bot-row ${summary.stalled ? 'stalled' : ''}`}
+              data-stalled={summary.stalled ? 'true' : undefined}
+              key={b.id}
+              onClick={() => onPickBot(b)}
+            >
+              <BotAvatarView bot={b} light="running" />
+              <div className="active-bot-copy">
+                <strong className="sensitive">{b.name}</strong>
+                <small className={summary.stalled ? 'stall-text' : ''}>
+                  <i className={`led ${summary.stalled ? 'stall' : 'running'}`} />
+                  <span>{summary.label}</span>
+                </small>
+              </div>
+              <span className="row-chev" aria-hidden="true">›</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="standby-quiet">当前无运行中 Bot · 全员静默值守</div>
+      )}
+    </section>
+
+    {/* 3. Bottom Receipt Timeline */}
+    <section className="standby-section">
+      <div className="standby-section-head">
+        <span className="eyebrow">RECEIPTS · 最近回执</span>
+        {recentAll.length > 0 && <span className="standby-meta">近 {recentAll.length} 条</span>}
+      </div>
+      {recentShown.length > 0 ? (
+        <>
+          <ol className="receipt-timeline">
+            {recentShown.map(d => (
+              <li className={`timeline-item state-${d.state}`} key={eventKey(d)}>
+                <i className="timeline-dot" aria-hidden="true" />
+                <div className="timeline-body">
+                  <span className="timeline-num sensitive">#{d.number}</span>
+                  <span className="timeline-state sensitive">{deliveryText[d.state]}</span>
+                  <small className="timeline-age">{age(now, d.at)} 前</small>
+                </div>
+              </li>
+            ))}
+          </ol>
+          {recentAll.length > 5 && (
+            <button className="btn-ghost timeline-toggle" onClick={() => setExpanded(v => !v)}>
+              {expanded ? '收起回执' : `展开近 ${recentAll.length} 条 ›`}
+            </button>
+          )}
+        </>
+      ) : (
+        <div className="standby-quiet">暂无近期处理回执</div>
+      )}
+    </section>
+  </div>
+}
+
+function SessionList({ sessions, now, onFocus, errorAcked }: {
+  sessions: Session[]; now: number; onFocus: (target?: string) => Promise<void>; errorAcked?: boolean;
+}) {
+  const [expandedKey, setExpandedKey] = useState<string | null>(null)
+  if (!sessions.length) return <p className="muted empty-hint">当前采集范围内暂无会话</p>
+  const titles = sessions.map(s => s.title || '会话')
+  return <div className="list-surface">
+    {sessions.map(s => {
+      const fullTitle = s.title || '会话'
+      const { display, compacted } = compactSessionTitle(fullTitle, titles)
+      const isExpanded = expandedKey === s.key
+      const stalled = isSessionStalled(s, now)
+      const elapsed = sessionElapsedMs(s, now)
+      const silent = sessionSilentMs(s, now)
+      const statusLabel = s.light === 'error'
+        ? (s.historicalError ? '历史故障' : errorAcked ? '已确认故障' : primaryText(s.light))
+        : primaryText(s.light)
+      const subText = s.light === 'running'
+        ? stalled
+          ? `疑似卡顿 · ${formatDuration(silent ?? STALL_THRESHOLD_MS)} 无进展`
+          : `运行中 · ${toolActionSessionLabel(s.toolName)}${elapsed !== null ? ` · ${formatDuration(elapsed)}` : ''}`
+        : `${statusLabel}${s.at ? ` · ${age(now, s.at)} 前` : ''}`
+      return <div className={`session-row ${stalled ? 'stalled' : ''}`} data-stalled={stalled ? 'true' : undefined} key={s.key}>
+        <i className={`led ${stalled ? 'stall' : s.light}`} />
+        <div className="session-main">
+          {compacted ? (
+            <button
+              type="button"
+              className={`session-title-btn ${isExpanded ? 'expanded' : ''}`}
+              aria-expanded={isExpanded}
+              onClick={() => setExpandedKey(isExpanded ? null : s.key)}
+            >
+              <strong className="sensitive">{isExpanded ? fullTitle : display}</strong>
+            </button>
+          ) : (
+            <strong className="sensitive">{fullTitle}</strong>
+          )}
+          <small className={stalled ? 'stall-text' : s.light}>{subText}</small>
+        </div>
+        <button className="btn-ghost row-jump" disabled={!s.focus} onClick={() => void onFocus(s.focus)}>切换 ↗</button>
+      </div>
+    })}
+  </div>
+}
+
+function TelemetryView({ telemetry, now }: { telemetry: Telemetry; now: number }) {
+  const speed = speedDisplay(telemetry)
+  const speedDur = speedMotionDurations(speed.tier)
+  const heroStyle: (React.CSSProperties & Record<string, string | number | undefined>) | undefined = speed.animated ? {
+    '--speed-aurora-dur': `${speedDur.aurora}s`,
+    '--speed-aurora-b-dur': `${speedDur.auroraCounter}s`,
+    '--speed-sheen-dur': `${speedDur.sheen}s`,
+    '--speed-orb-dur': `${speedDur.orb}s`,
+    '--speed-orb-swirl-dur': `${speedDur.orbSwirl}s`
+  } : undefined
+  const phaseLabel =
+    telemetry.phase === 'active' ? '实时输出' :
+    telemetry.phase === 'waiting' ? '等待样本' :
+    telemetry.phase === 'unavailable' ? '数据源异常' :
+    '全员空闲'
+  const history = telemetry.today.history.slice(-15)
+  const maxRate = Math.max(1, ...history.map(p => p.tokPerSec))
+  const peakRate = history.reduce((best, p) => Math.max(best, p.tokPerSec), 0)
+  const hitRate = telemetry.today.cacheHitRate
+  const codex = telemetry.byProvider.codex
+  const agy = telemetry.byProvider.agy
+
+  return <div className="telemetry-stack">
+    <section
+      className={`telemetry-panel telemetry-hero-panel ${speed.tier} ${speed.animated ? 'animated' : ''} ${speed.active ? 'active' : 'dormant'}`}
+      style={heroStyle}
+      data-telemetry-tier={speed.tier}
+    >
+      <span className="speed-aurora-b" aria-hidden="true" />
+      <div className="telemetry-panel-head">
+        <span className="eyebrow">THROUGHPUT · 实时总吞吐</span>
+        <span className={`telemetry-pill ${speed.tier}`}>{phaseLabel}</span>
+      </div>
+      <div className="telemetry-hero">
+        <span className="speed-orb telemetry-orb" aria-hidden="true">
+          <i className="orb-core" />
+          <i className="orb-swirl" />
+          <i className="orb-flare" />
+        </span>
+        <strong className={`telemetry-hero-val ${speed.tier}`} data-telemetry-speed={speed.text}>{speed.text}</strong>
+        <span className="telemetry-hero-unit">tok/s</span>
+      </div>
+      <div className="telemetry-channels">
+        <div className="channel-cell">
+          <span className="eyebrow">CODEX</span>
+          <b className="mono-inline">{codex.tokPerSec} <small>tok/s</small></b>
+          <small className="channel-sub">今日 {codex.samples} 轮</small>
+        </div>
+        <i className="channel-sep" aria-hidden="true" />
+        <div className="channel-cell">
+          <span className="eyebrow">AGY</span>
+          <b className="mono-inline">{agy.tokPerSec} <small>tok/s</small></b>
+          <small className="channel-sub">今日 {agy.samples} 轮</small>
+        </div>
+      </div>
+    </section>
+
+    <section className="telemetry-panel">
+      <div className="telemetry-panel-head">
+        <span className="eyebrow">ODOMETER · 今日里程表</span>
+        <small className="telemetry-updated">更新于 {age(now, telemetry.updatedAt)} 前</small>
+      </div>
+      <div className="odometer-grid">
+        <div className="odo-cell">
+          <small>今日输出</small>
+          <strong className="mono-inline">{formatTokens(telemetry.today.outputTokens)}</strong>
+        </div>
+        <div className="odo-cell">
+          <small>今日输入</small>
+          <strong className="mono-inline">{formatTokens(telemetry.today.inputTokens)}</strong>
+        </div>
+        <div className="odo-cell">
+          <small>缓存读取</small>
+          <strong className="mono-inline">{formatTokens(telemetry.today.cacheReadTokens)}</strong>
+        </div>
+        <div className="odo-cell">
+          <small>缓存命中率</small>
+          <strong className="mono-inline odo-hit">{formatCacheHitRate(hitRate)}</strong>
+        </div>
+      </div>
+      <div className="meter meter-lg ok" aria-hidden="true">
+        {hitRate !== null && <i className="ok" style={{ width: `${Math.max(0, Math.min(100, hitRate))}%` }} />}
+      </div>
+      <div className="odo-breakdown">
+        <div className="odo-row">
+          <span className="odo-ch">CODEX</span>
+          <span className="mono-inline">出 {formatTokens(codex.todayOutput)}</span>
+          <span className="mono-inline">入 {formatTokens(codex.todayInput)}</span>
+          <span className="mono-inline">缓 {formatTokens(codex.todayCacheRead)}</span>
+        </div>
+        <div className="odo-row">
+          <span className="odo-ch">AGY</span>
+          <span className="mono-inline">出 {formatTokens(agy.todayOutput)}</span>
+          <span className="mono-inline">入 {formatTokens(agy.todayInput)}</span>
+          <span className="mono-inline">缓 {formatTokens(agy.todayCacheRead)}</span>
+        </div>
+      </div>
+    </section>
+
+    <section className="telemetry-panel">
+      <div className="telemetry-panel-head">
+        <span className="eyebrow">LAST 15M · 近 15 分钟吞吐</span>
+        <span className="telemetry-peak mono-inline">峰值 {peakRate} tok/s</span>
+      </div>
+      <div className="mini-bars" role="img" aria-label={`近 15 分钟吞吐柱状图，峰值 ${peakRate} tok/s`}>
+        {(history.length ? history : Array.from({ length: 15 }, (_, idx) => ({ at: idx, tokPerSec: 0 }))).map((pt, idx) => {
+          const pct = pt.tokPerSec > 0 ? Math.max(8, Math.round((pt.tokPerSec / maxRate) * 100)) : 4
+          const tier = pt.tokPerSec <= 0 ? 'idle' : pt.tokPerSec < 80 ? 'cool' : pt.tokPerSec < 220 ? 'steady' : pt.tokPerSec < 380 ? 'warm' : 'hot'
+          return <span className="mini-bar-slot" key={pt.at || idx} title={`${pt.tokPerSec} tok/s`}>
+            <i className={`mini-bar ${tier}`} style={{ height: `${pct}%` }} />
+          </span>
+        })}
+      </div>
+      <div className="mini-bars-axis mono-inline">
+        <span>-15m</span>
+        <span>-10m</span>
+        <span>-5m</span>
+        <span>现在</span>
+      </div>
+    </section>
+  </div>
+}
+
+function QuotaView({ quotas, now }: { quotas: Quota[]; now: number }) {
+  if (!quotas.length) return <p className="muted empty-hint">暂无可用额度通道</p>
+  return <div className="quota-stack">
+    {quotas.map(q => {
+      const tightest = tightestQuotaWindow(q)
+      const groups = q.buckets?.length ? groupBuckets(q.buckets) : []
+      const heroLevel = tightest?.level ?? 'none'
+      return <section className={`quota-panel ${heroLevel}`} key={q.name}>
+        <div className="quota-panel-head">
+          <div>
+            <h2>{q.name.toUpperCase()}</h2>
+            <small className="quota-updated">更新于 {age(now, q.updatedAt)} 前</small>
+          </div>
+          {tightest && (
+            <span className={`quota-pill ${tightest.level}`}>
+              {tightest.level === 'ok' ? `顶栏按${tightest.label}` : `顶栏按${tightest.label}预警`}
+            </span>
+          )}
+        </div>
+
+        <div className={`quota-hero ${heroLevel}`}>
+          <div className="quota-hero-top">
+            <div className="quota-hero-label">
+              <span className="eyebrow">BOTTLENECK · 最紧窗口</span>
+              <span>{tightest ? tightest.label : '暂无窗口数据'}</span>
+            </div>
+            <strong className="quota-hero-val">{tightest ? `${tightest.window.remaining}%` : '—'}</strong>
+          </div>
+          <Meter window={tightest?.window ?? null} large />
+        </div>
+
+        <div className="quota-windows">
+          <QuotaLine label="短窗" window={q.session} now={now} bottleneck={tightest?.key === 'session'} />
+          <QuotaLine label="周窗" window={q.weekly} now={now} bottleneck={tightest?.key === 'weekly'} />
+          {q.monthly && <QuotaLine label="月窗" window={q.monthly} now={now} bottleneck={tightest?.key === 'monthly'} />}
+        </div>
+
+        {groups.length > 0 && (
+          <div className="quota-buckets">
+            <span className="eyebrow">MODEL GROUPS · 模型分组</span>
+            <div className="bucket-table">
+              {groups.map(({ group, items }) => (
+                <div className="quota-bucket-row" key={group}>
+                  <span className="bucket-group">{group}</span>
+                  <div className="quota-bucket-vals">
+                    {items.map(bucket => (
+                      <span className="bucket-cell" key={bucket.id}>
+                        <small>{bucket.label}</small>
+                        <b className={quotaLevel(bucket)}>{bucket.remaining}%</b>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+    })}
+  </div>
+}
+
+function AutomationList({ automations, synced, now }: { automations: Snapshot['automations']; synced: boolean; now: number }) {
+  if (!synced) return <p className="muted empty-hint">正在同步自动化清单</p>
+  if (!automations.length) return <p className="muted empty-hint">暂无已启用自动化</p>
+  return <div className="list-surface">
+    {automations.map(auto => {
+      const prog = automationProgress(now, auto.next)
+      return <div className="auto-row" key={auto.id}>
+        <i className={`led ${prog?.imminent ? 'running' : auto.next !== null ? 'waiting' : 'idle'}`} />
+        <div className="auto-row-main">
+          <strong className="sensitive">{auto.name}</strong>
+          <small className="auto-row-meta">
+            <span>{auto.mode}</span>
+            <span>·</span>
+            <span className="mono-inline">
+              {auto.next === null
+                ? '暂无下次时间'
+                : `${new Date(auto.next).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })} · ${prog?.due ? '计划时间到' : countdown(now, auto.next)}`}
+            </span>
+          </small>
+        </div>
+      </div>
+    })}
+  </div>
+}
+
+function BotAvatarView({ bot, light }: { bot: Bot; light: Light }) {
+  const [failedUrl, setFailedUrl] = useState('')
+  const url = bot.avatar?.url
+  const showImage = Boolean(url && failedUrl !== url)
+  const kind = showImage ? (bot.avatar?.kind ?? 'upload') : 'fallback'
+  const fallback = bot.avatar?.fallback || bot.name.trim().slice(0, 1) || 'B'
+  return <span className={`bot-avatar ${light} ${kind}`} aria-hidden="true">
+    {showImage
+      ? <img className="sensitive" src={url} alt="" decoding="async" draggable={false} onError={() => setFailedUrl(url!)} />
+      : <span className="avatar-glyph sensitive">{fallback}</span>}
+  </span>
+}
+
+function groupBuckets(buckets: QuotaBucket[]) {
+  const grouped = new Map<string, QuotaBucket[]>()
+  for (const bucket of buckets) {
+    const list = grouped.get(bucket.group) ?? []
+    list.push(bucket)
+    grouped.set(bucket.group, list)
+  }
+  return [...grouped.entries()].map(([group, items]) => ({
+    group,
+    items: items.sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity))
+  }))
+}
+
+function Meter({ window, large }: { window: Window | null; large?: boolean }) {
+  const level = quotaLevel(window)
+  const pct = window ? Math.max(0, Math.min(100, window.remaining)) : 0
+  return <div className={`meter ${large ? 'meter-lg' : ''} ${level}`}>
+    {window && <i className={level} style={{ width: `${pct}%` }} />}
+  </div>
+}
+
+function QuotaLine({ label, window, now, bottleneck }: { label: string; window: Window | null; now: number; bottleneck?: boolean }) {
+  const level = quotaLevel(window)
+  return <div className={`quota-line ${level}`}>
+    <div className="quota-line-head">
+      <span className="quota-line-label">
+        {label}
+        {window?.minutes ? ` · ${window.minutes >= 60 ? Math.round(window.minutes / 60) + 'h' : window.minutes + 'm'}` : ''}
+        {bottleneck && <em className="quota-tag">顶栏</em>}
+      </span>
+      <b>{window ? `剩 ${window.remaining}%` : '—'}</b>
+    </div>
+    <Meter window={window} large />
+    {window?.resetsAt && <small>{countdown(now, window.resetsAt)} 后重置</small>}
+  </div>
+}
+
+function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarget, onFocusMac, accept, flash, pauseReturn, scrollRef }: {
+  number: number; listed?: Item; snapshot?: Snapshot; csrf: string; offline: boolean; privacy: boolean;
+  focusTarget?: string; onFocusMac: () => void;
+  accept: (state: Snapshot) => void; flash: (message: string) => void; pauseReturn: (paused: boolean) => void;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const [detail, setDetail] = useState<Detail>()
+  const [issue, setIssue] = useState('')
+  const [drafts, setDrafts] = useState<Draft[]>([])
+  const [review, setReview] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [fence, setFence] = useState(() => stored<Record<string, boolean>>('deck:pending', {}))
+  const [composing, setComposing] = useState(false)
+  const compose = useRef(false)
+  const reviewRef = useRef<HTMLDivElement>(null)
+  const currentKey = listed && eventKey(listed)
+  const shown = detail && eventKey(detail) === currentKey ? detail : undefined
+  const delivery = snapshot?.deliveries.find(d => currentKey === eventKey(d)) ??
+    (!listed ? snapshot?.deliveries.findLast(d => d.number === number) : undefined)
+
+  useEffect(() => {
+    setReview(false); setDrafts([]); setDetail(undefined); setIssue('')
+    if (!listed) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 30_000)
+    api<Detail>(`items/${number}`, undefined, undefined, controller.signal).then(current => {
+      if (eventKey(current) !== currentKey || current.status !== 'needs-you') setIssue('原题已变化，请等待清单刷新')
+      else setDetail(current)
+    }).catch(error => {
+      if (!controller.signal.aborted) setIssue(error instanceof ApiError ? error.message : '详情暂不可用')
+    }).finally(() => clearTimeout(timer))
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [number, currentKey, retry])
+
+  useEffect(() => {
+    if (review) reviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [review])
+
+  const setDraft = (index: number, draft: Draft) => {
+    setReview(false)
+    setDrafts(old => Object.assign([...old], { [index]: draft }))
+  }
+
+  const resultAnswers = shown ? answers(shown, drafts) : []
+  const preview = shown ? makeBody(shown, resultAnswers) : null
+  const locked = pending || (!!currentKey && !!fence[currentKey] && !delivery) || (!!delivery && delivery.state !== 'failed')
+  const editing = !!shown && !locked && (composing || drafts.some(draft => draft.picks.length || draft.text.length))
+  const holdReturn = pending || delivery?.state === 'sending' || (review && !!preview && !locked) || editing
+  useLayoutEffect(() => {
+    pauseReturn(holdReturn)
+    return () => pauseReturn(false)
+  }, [holdReturn, pauseReturn])
+
+  async function send() {
+    if (!shown || !preview || !review || !currentKey || locked || compose.current || offline) return
+    setPending(true)
+    setIssue('')
+    const mark = { ...stored<Record<string, boolean>>('deck:pending', {}), [currentKey]: true }
+    store('deck:pending', mark); setFence(mark)
+    try {
+      const outcome = await api(`items/${number}/decide`, csrf, {
+        version: shown.version, lastEventId: shown.lastEventId, questionEvent: shown.questionEvent, answers: resultAnswers
+      })
+      const result = outcome.delivery
+      flash(deliveryText[result.state as keyof typeof deliveryText])
+      if (result.state === 'failed') {
+        delete mark[currentKey]; store('deck:pending', mark); setFence(mark)
+        setIssue('投递被拒绝，可核对后重新确认')
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status < 500) {
+        delete mark[currentKey]; store('deck:pending', mark); setFence(mark)
+        if (error.data.snapshot) accept(error.data.snapshot)
+        if (error.status === 409) { setDrafts([]); setRetry(value => value + 1); flash(error.message) }
+        else setIssue(error.message)
+      } else setIssue('回执未知 · 请到 Mac 核对')
+    } finally { setReview(false); setPending(false) }
+  }
+
+  const showSticky = Boolean(listed && shown && !locked)
+
+  return <div className="item-pane">
+    <div className="inspector-scroll" ref={scrollRef}>
+      <div className="inspector-view">
+        {listed && <p className="item-meta sensitive">事项 #{number} · v{listed.version} · {listed.owner}</p>}
+        {(pending || delivery || locked) && (
+          <div className="status-banner" role="status">
+            <i className={`led ${pending || delivery?.state === 'sending' ? 'needs' : delivery?.state === 'processed' ? 'ok' : delivery?.state === 'failed' ? 'error' : 'waiting'}`} />
+            <span>{pending ? '发送中' : delivery ? deliveryText[delivery.state] : '回执未知 · 请到 Mac 核对'}</span>
+          </div>
+        )}
+        {issue && <p className="issue-alert" role="alert">{issue}</p>}
+        {!listed ? <p className="muted empty-hint">该事项已离开当前待拍板清单</p> :
+          !shown ? issue
+            ? <button className="btn-secondary" onClick={() => setRetry(value => value + 1)}>重新读取详情</button>
+            : <p className="muted empty-hint">正在读取原题</p>
+          : <>
+            {shown.context && <div className="surface-block original sensitive">{shown.context}</div>}
+            {!shown.answerable && <p className="muted empty-hint">平板无法确认题目结构，请在 Mac 回答。</p>}
+            {(shown.asks.length ? shown.asks : [{ text: shown.question, options: [], multi: false }]).map((ask, index) => {
+              const draft = drafts[index] ?? emptyDraft
+              const hasCustom = draft.custom && draft.text.trim().length > 0
+              return <section className="question" key={index}>
+                <div className="question-head">
+                  <h2 className="sensitive">{shown.asks.length > 1 && `${index + 1}. `}{ask.text}</h2>
+                  <span className="question-mode">{ask.multi ? '多选' : '单选'}</span>
+                </div>
+                {ask.options.length > 0 && (
+                  <div className={`option-list ${hasCustom ? 'superseded' : ''}`}>
+                    {ask.options.map((option, optionIndex) => {
+                      const active = draft.picks.includes(optionIndex)
+                      return <button
+                        key={optionIndex}
+                        className="option"
+                        aria-pressed={active}
+                        disabled={locked || !shown.answerable}
+                        onClick={() => setDraft(index, pickDraft(draft, optionIndex, ask.multi))}
+                      >
+                        <span className={`opt-indicator ${ask.multi ? 'check' : 'radio'} ${active ? 'on' : ''}`} aria-hidden="true" />
+                        <span className="opt-copy">
+                          <strong className="sensitive">{option.label}</strong>
+                          {option.detail && <small className="sensitive">{option.detail}</small>}
+                        </span>
+                        {option.recommended && <span className="recommend">推荐</span>}
+                      </button>
+                    })}
+                  </div>
+                )}
+                <label className={`custom ${hasCustom ? 'active' : ''}`}>
+                  <span className="custom-head">
+                    <span>自定义答复</span>
+                    {ask.options.length > 0 && <small className="custom-hint">填写后将替代上方预设选项</small>}
+                  </span>
+                  <textarea
+                    value={draft.text}
+                    maxLength={2500}
+                    placeholder={ask.options.length > 0 ? '或直接输入补充说明…' : '输入答复内容…'}
+                    disabled={locked || !shown.answerable}
+                    onCompositionStart={() => { compose.current = true; setComposing(true) }}
+                    onCompositionEnd={event => { compose.current = false; setComposing(false); setDraft(index, editDraft(event.currentTarget.value)) }}
+                    onChange={event => setDraft(index, editDraft(event.target.value))}
+                  />
+                </label>
+              </section>
+            })}
+            {review && preview && !locked && (
+              <div className="review" ref={reviewRef}>
+                <div className="review-head">
+                  <span className="eyebrow">REVIEW · 发送前核对</span>
+                  <h2 className="sensitive">发送给 {shown.owner} · #{number}</h2>
+                </div>
+                <pre className="sensitive">{preview}</pre>
+              </div>
+            )}
+          </>}
+      </div>
+    </div>
+
+    {showSticky && shown && (
+      <div className="inspector-sticky">
+        {!shown.answerable ? (
+          <button
+            className="primary amber sticky-main"
+            disabled={!focusTarget || offline || privacy}
+            onClick={onFocusMac}
+          >
+            到 Mac 确认 ↗
+          </button>
+        ) : review && preview ? (
+          <div className="sticky-pair">
+            <button className="btn-secondary" onClick={() => setReview(false)}>返回编辑</button>
+            <button className="primary amber sticky-main" disabled={offline || composing} onClick={() => void send()}>确认转交 Bot</button>
+          </div>
+        ) : (
+          <button
+            className="primary amber sticky-main"
+            disabled={!preview || offline || composing}
+            onClick={() => setReview(true)}
+          >
+            核对发送正文
+          </button>
+        )}
+      </div>
+    )}
+  </div>
+}
+
+createRoot(document.getElementById('root')!).render(<App />)
+if (window.isSecureContext && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker.register('/sw.js').catch(() => { /* The live dashboard remains usable. */ })
+}

@@ -1,0 +1,45 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Logs & temporary artifacts
+*.log
+npm-debug.log*
+.smoke*/
+*.zip
+*.tar.gz
+*.tgz
+
+# Local evidence & private screenshots
+evidence/
+
+# Secrets, environment files & local certificates
+.env
+.env.*
+*.key
+*.crt
+*.pem
+*.p12
+*.pfx
+*.csr
+*.srl
+certs/
+
+# Local runtime state & databases
+devices.json
+deliveries.json
+admin.sock
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# OS & editor junk
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.idea/
+.vscode/
+*.swp
+*.swo
