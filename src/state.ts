@@ -115,17 +115,22 @@ export function speedDisplay(telemetry?: Telemetry): SpeedDisplay {
   return { text: String(rounded), tier: 'hot', active: true, animated: true }
 }
 
+export const DEEP_SEA_SPEED_MOTION: Readonly<SpeedMotionDurations> = {
+  aurora: 18,
+  auroraCounter: 24,
+  sheen: 16,
+  orb: 12,
+  orbSwirl: 16
+}
+
 export function speedMotionDurations(tier: SpeedTier): SpeedMotionDurations {
   switch (tier) {
     case 'waiting':
     case 'cool':
-      return { aurora: 12, auroraCounter: 15, sheen: 11, orb: 10, orbSwirl: 14 }
     case 'steady':
-      return { aurora: 9.5, auroraCounter: 12, sheen: 8.5, orb: 7.8, orbSwirl: 11 }
     case 'warm':
-      return { aurora: 7.2, auroraCounter: 9.2, sheen: 6.6, orb: 5.8, orbSwirl: 8.2 }
     case 'hot':
-      return { aurora: 5.6, auroraCounter: 7.0, sheen: 5.2, orb: 4.6, orbSwirl: 6.4 }
+      return { ...DEEP_SEA_SPEED_MOTION }
     default:
       return { aurora: 0, auroraCounter: 0, sheen: 0, orb: 0, orbSwirl: 0 }
   }

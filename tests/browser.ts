@@ -221,22 +221,26 @@ try {
       orbFlareName: orbFlare.animationName,
       orbCoreDur: parseFloat(orbCore.animationDuration),
       orbSwirlDur: parseFloat(orbSwirl.animationDuration),
+      orbFlareDur: parseFloat(orbFlare.animationDuration),
+      inlineStyle: cap.getAttribute('style') ?? '',
       backdropFilter: capStyle.backdropFilter,
       kpiGlowName: kpiRunBefore.animationName,
       kpiBg: kpiRunStyle.backgroundImage
     }
   })
   assert.equal(topCardMotion.beforeName, 'speed-aurora-drift')
-  assert.equal(topCardMotion.beforeDur, 7.2)
+  assert.equal(topCardMotion.beforeDur, 18)
   assert.equal(topCardMotion.auroraBName, 'speed-aurora-counter')
-  assert.equal(topCardMotion.auroraBDur, 9.2)
+  assert.equal(topCardMotion.auroraBDur, 24)
   assert.equal(topCardMotion.afterName, 'speed-prism-sheen')
-  assert.equal(topCardMotion.afterDur, 6.6)
+  assert.equal(topCardMotion.afterDur, 16)
   assert.equal(topCardMotion.orbCoreName, 'orb-spin-cw')
   assert.equal(topCardMotion.orbSwirlName, 'orb-spin-ccw')
   assert.equal(topCardMotion.orbFlareName, 'orb-flare-drift')
-  assert.equal(topCardMotion.orbCoreDur, 5.8)
-  assert.equal(topCardMotion.orbSwirlDur, 8.2)
+  assert.equal(topCardMotion.orbCoreDur, 12)
+  assert.equal(topCardMotion.orbSwirlDur, 16)
+  assert.equal(topCardMotion.orbFlareDur, 14)
+  assert.equal(topCardMotion.inlineStyle, '')
   assert.equal(topCardMotion.backdropFilter, 'none')
   assert.equal(topCardMotion.kpiGlowName, 'kpi-segment-glow')
   assert.notEqual(topCardMotion.kpiBg, 'none')
@@ -250,19 +254,41 @@ try {
   assert.equal(await page.locator('.mini-bar').count(), 15)
   const heroMotion = await page.evaluate(() => {
     const hero = document.querySelector('.telemetry-hero-panel')!
+    const before = getComputedStyle(hero, '::before')
+    const auroraB = getComputedStyle(hero.querySelector('.speed-aurora-b')!)
+    const after = getComputedStyle(hero, '::after')
+    const orbCore = getComputedStyle(hero.querySelector('.telemetry-orb .orb-core')!)
+    const orbSwirl = getComputedStyle(hero.querySelector('.telemetry-orb .orb-swirl')!)
+    const orbFlare = getComputedStyle(hero.querySelector('.telemetry-orb .orb-flare')!)
     return {
-      beforeName: getComputedStyle(hero, '::before').animationName,
-      auroraBName: getComputedStyle(hero.querySelector('.speed-aurora-b')!).animationName,
-      afterName: getComputedStyle(hero, '::after').animationName,
-      orbCoreName: getComputedStyle(hero.querySelector('.telemetry-orb .orb-core')!).animationName,
-      orbSwirlName: getComputedStyle(hero.querySelector('.telemetry-orb .orb-swirl')!).animationName
+      beforeName: before.animationName,
+      beforeDur: parseFloat(before.animationDuration),
+      auroraBName: auroraB.animationName,
+      auroraBDur: parseFloat(auroraB.animationDuration),
+      afterName: after.animationName,
+      afterDur: parseFloat(after.animationDuration),
+      orbCoreName: orbCore.animationName,
+      orbCoreDur: parseFloat(orbCore.animationDuration),
+      orbSwirlName: orbSwirl.animationName,
+      orbSwirlDur: parseFloat(orbSwirl.animationDuration),
+      orbFlareName: orbFlare.animationName,
+      orbFlareDur: parseFloat(orbFlare.animationDuration),
+      inlineStyle: hero.getAttribute('style') ?? ''
     }
   })
   assert.equal(heroMotion.beforeName, 'speed-aurora-drift')
+  assert.equal(heroMotion.beforeDur, 18)
   assert.equal(heroMotion.auroraBName, 'speed-aurora-counter')
+  assert.equal(heroMotion.auroraBDur, 24)
   assert.equal(heroMotion.afterName, 'speed-prism-sheen')
+  assert.equal(heroMotion.afterDur, 16)
   assert.equal(heroMotion.orbCoreName, 'orb-spin-cw')
+  assert.equal(heroMotion.orbCoreDur, 12)
   assert.equal(heroMotion.orbSwirlName, 'orb-spin-ccw')
+  assert.equal(heroMotion.orbSwirlDur, 16)
+  assert.equal(heroMotion.orbFlareName, 'orb-flare-drift')
+  assert.equal(heroMotion.orbFlareDur, 14)
+  assert.equal(heroMotion.inlineStyle, '')
 
   // Verify prefers-reduced-motion cleanly disables iridescent liquid aurora, plasma orb & KPI breathing animations
   await page.emulateMedia({ reducedMotion: 'reduce' })

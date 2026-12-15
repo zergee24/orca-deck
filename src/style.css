@@ -213,15 +213,37 @@ small { font-size: 13px; }
 }
 .sync-meta { white-space: nowrap; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 
-/* Card-Level Iridescent Telemetry Energy Core (Liquid Aurora Plasma Orb + Dual Counter-Drifting Aurora) */
+/* Typed Color Tokens for Smooth Cross-Tier Spectrum Morphing (Zero Animation Phase Jump) */
+@property --speed-accent { syntax: '<color>'; inherits: true; initial-value: #7dd3fc; }
+@property --orb-c1 { syntax: '<color>'; inherits: true; initial-value: #38bdf8; }
+@property --orb-c2 { syntax: '<color>'; inherits: true; initial-value: #2dd4bf; }
+@property --orb-c3 { syntax: '<color>'; inherits: true; initial-value: #818cf8; }
+@property --aurora-a1 { syntax: '<color>'; inherits: true; initial-value: rgba(56, 189, 248, .72); }
+@property --aurora-a2 { syntax: '<color>'; inherits: true; initial-value: rgba(45, 212, 191, .42); }
+@property --aurora-b1 { syntax: '<color>'; inherits: true; initial-value: rgba(129, 140, 248, .66); }
+@property --aurora-b2 { syntax: '<color>'; inherits: true; initial-value: rgba(56, 189, 248, .34); }
+@property --sheen-c1 { syntax: '<color>'; inherits: true; initial-value: rgba(56, 189, 248, .34); }
+@property --sheen-c2 { syntax: '<color>'; inherits: true; initial-value: rgba(206, 238, 255, .56); }
+@property --sheen-c3 { syntax: '<color>'; inherits: true; initial-value: rgba(129, 140, 248, .36); }
+@property --orb-flare-op { syntax: '<number>'; inherits: true; initial-value: 0.64; }
+
+/* Card-Level Deep-Sea Iridescent Telemetry Energy Core (Ultra-Calm Micro-Drift Aurora + Serene Plasma Orb) */
 .speed-capsule {
-  --speed-aurora-lo: .34;
-  --speed-aurora-hi: 1;
-  --speed-sheen-hi: .96;
+  --speed-aurora-lo: .48;
+  --speed-aurora-hi: .86;
+  --speed-sheen-hi: .56;
+  --orb-flare-op: .64;
   --speed-accent: #7dd3fc;
   --orb-c1: #38bdf8;
   --orb-c2: #2dd4bf;
   --orb-c3: #818cf8;
+  --aurora-a1: rgba(56, 189, 248, .72);
+  --aurora-a2: rgba(45, 212, 191, .42);
+  --aurora-b1: rgba(129, 140, 248, .66);
+  --aurora-b2: rgba(56, 189, 248, .34);
+  --sheen-c1: rgba(56, 189, 248, .34);
+  --sheen-c2: rgba(206, 238, 255, .56);
+  --sheen-c3: rgba(129, 140, 248, .36);
   position: relative;
   isolation: isolate;
   overflow: hidden;
@@ -239,6 +261,24 @@ small { font-size: 13px; }
   white-space: nowrap;
   flex-shrink: 0;
   color: var(--text-2);
+  transition:
+    background 1.8s ease,
+    opacity 1.6s ease,
+    border-color 1.4s ease,
+    box-shadow 1.6s ease,
+    color 1.2s ease,
+    --speed-accent 1.6s ease,
+    --orb-c1 1.8s ease,
+    --orb-c2 1.8s ease,
+    --orb-c3 1.8s ease,
+    --aurora-a1 1.8s ease,
+    --aurora-a2 1.8s ease,
+    --aurora-b1 1.8s ease,
+    --aurora-b2 1.8s ease,
+    --sheen-c1 1.8s ease,
+    --sheen-c2 1.8s ease,
+    --sheen-c3 1.8s ease,
+    --orb-flare-op 1.6s ease;
 }
 .speed-capsule > :not(.speed-aurora-b) { position: relative; z-index: 2; }
 .speed-capsule.idle, .speed-capsule.unavailable {
@@ -254,9 +294,10 @@ small { font-size: 13px; }
 .speed-aurora-b {
   display: none;
   position: absolute;
-  inset: -65% -55%;
+  inset: -24% -20%;
   z-index: 1;
   pointer-events: none;
+  transition: background 1.8s ease, opacity 1.6s ease;
 }
 
 /* Tier 1: Waiting / Low (< 80 tok/s) — Ice Blue -> Emerald Cyan -> Aurora Violet */
@@ -266,29 +307,24 @@ small { font-size: 13px; }
   --orb-c1: #38bdf8;
   --orb-c2: #2dd4bf;
   --orb-c3: #818cf8;
-  border-color: rgba(96, 198, 255, .60);
+  --orb-flare-op: .66;
+  --aurora-a1: rgba(56, 189, 248, .74);
+  --aurora-a2: rgba(45, 212, 191, .42);
+  --aurora-b1: rgba(129, 140, 248, .68);
+  --aurora-b2: rgba(56, 189, 248, .34);
+  --sheen-c1: rgba(56, 189, 248, .34);
+  --sheen-c2: rgba(206, 238, 255, .56);
+  --sheen-c3: rgba(129, 140, 248, .36);
+  border-color: rgba(96, 198, 255, .56);
   background:
-    linear-gradient(90deg, transparent 6%, rgba(56, 189, 248, .55) 28%, rgba(45, 212, 191, .58) 56%, rgba(129, 140, 248, .55) 80%, transparent 94%) top center / 100% 2px no-repeat,
+    linear-gradient(90deg, transparent 6%, rgba(56, 189, 248, .48) 28%, rgba(45, 212, 191, .50) 56%, rgba(129, 140, 248, .48) 80%, transparent 94%) top center / 100% 2px no-repeat,
     linear-gradient(180deg, #071120 0%, #050912 100%);
   box-shadow:
-    inset 0 1px 0 rgba(186, 230, 253, .36),
-    inset 0 -12px 20px rgba(56, 189, 248, .16),
-    0 0 20px rgba(56, 189, 248, .22);
+    inset 0 1px 0 rgba(186, 230, 253, .32),
+    inset 0 -12px 20px rgba(56, 189, 248, .14),
+    0 0 18px rgba(56, 189, 248, .18);
 }
-.speed-capsule.waiting::before,
-.speed-capsule.cool::before {
-  background: radial-gradient(48% 72% at 32% 42%, rgba(56, 189, 248, .92), rgba(45, 212, 191, .56) 44%, transparent 76%);
-}
-.speed-capsule.waiting .speed-aurora-b,
-.speed-capsule.cool .speed-aurora-b {
-  background: radial-gradient(48% 72% at 68% 58%, rgba(129, 140, 248, .88), rgba(56, 189, 248, .44) 46%, transparent 76%);
-}
-.speed-capsule.waiting::after,
-.speed-capsule.cool::after {
-  background:
-    linear-gradient(90deg, transparent 0%, rgba(56, 189, 248, .60) 24%, rgba(224, 242, 254, .98) 50%, rgba(165, 180, 252, .66) 76%, transparent 100%) top center / 100% 3px no-repeat,
-    radial-gradient(50% 100% at 50% 0%, rgba(125, 211, 252, .58), rgba(129, 140, 248, .24) 54%, transparent 82%);
-}
+.speed-capsule.waiting { --orb-flare-op: .50; }
 
 /* Tier 2: Mid (80 - 219 tok/s) — Emerald -> Ice Blue -> Iridescent Violet -> Neon Rose */
 .speed-capsule.steady {
@@ -296,26 +332,23 @@ small { font-size: 13px; }
   --orb-c1: #2dd4bf;
   --orb-c2: #38bdf8;
   --orb-c3: #c084fc;
-  border-color: rgba(110, 231, 224, .68);
+  --orb-flare-op: .76;
+  --aurora-a1: rgba(20, 214, 192, .78);
+  --aurora-a2: rgba(56, 189, 248, .48);
+  --aurora-b1: rgba(168, 85, 247, .76);
+  --aurora-b2: rgba(236, 72, 153, .42);
+  --sheen-c1: rgba(45, 212, 191, .38);
+  --sheen-c2: rgba(214, 248, 252, .60);
+  --sheen-c3: rgba(192, 132, 252, .44);
+  border-color: rgba(110, 231, 224, .64);
   background:
-    linear-gradient(90deg, transparent 5%, rgba(20, 184, 166, .62) 22%, rgba(56, 189, 248, .68) 46%, rgba(168, 85, 247, .66) 72%, rgba(236, 72, 153, .52) 88%, transparent 96%) top center / 100% 2.5px no-repeat,
+    linear-gradient(90deg, transparent 5%, rgba(20, 184, 166, .54) 22%, rgba(56, 189, 248, .58) 46%, rgba(168, 85, 247, .56) 72%, rgba(236, 72, 153, .44) 88%, transparent 96%) top center / 100% 2.5px no-repeat,
     linear-gradient(135deg, #06131c 0%, #090c1d 54%, #13091f 100%);
   box-shadow:
-    inset 0 1px 0 rgba(204, 251, 241, .42),
-    inset 0 -14px 22px rgba(168, 85, 247, .22),
-    0 0 24px rgba(56, 189, 248, .26),
-    0 0 18px rgba(168, 85, 247, .20);
-}
-.speed-capsule.steady::before {
-  background: radial-gradient(46% 74% at 30% 40%, rgba(20, 214, 192, .96), rgba(56, 189, 248, .66) 44%, transparent 76%);
-}
-.speed-capsule.steady .speed-aurora-b {
-  background: radial-gradient(48% 74% at 70% 58%, rgba(168, 85, 247, .96), rgba(236, 72, 153, .58) 46%, transparent 76%);
-}
-.speed-capsule.steady::after {
-  background:
-    linear-gradient(90deg, transparent 0%, rgba(45, 212, 191, .66) 20%, rgba(236, 254, 255, 1) 48%, rgba(192, 132, 252, .78) 74%, rgba(244, 114, 182, .56) 90%, transparent 100%) top center / 100% 3px no-repeat,
-    radial-gradient(50% 100% at 50% 0%, rgba(153, 246, 228, .66), rgba(168, 85, 247, .30) 54%, transparent 82%);
+    inset 0 1px 0 rgba(204, 251, 241, .36),
+    inset 0 -14px 22px rgba(168, 85, 247, .18),
+    0 0 22px rgba(56, 189, 248, .22),
+    0 0 16px rgba(168, 85, 247, .16);
 }
 
 /* Tier 3: High (220 - 379 tok/s) — Violet -> Coral Orange -> Amber Gold -> Cyan Spark */
@@ -324,26 +357,23 @@ small { font-size: 13px; }
   --orb-c1: #fbbf24;
   --orb-c2: #fb923c;
   --orb-c3: #a855f7;
-  border-color: rgba(251, 176, 86, .74);
+  --orb-flare-op: .86;
+  --aurora-a1: rgba(251, 146, 60, .80);
+  --aurora-a2: rgba(251, 191, 36, .48);
+  --aurora-b1: rgba(168, 85, 247, .76);
+  --aurora-b2: rgba(45, 212, 191, .38);
+  --sheen-c1: rgba(192, 132, 252, .40);
+  --sheen-c2: rgba(254, 240, 199, .62);
+  --sheen-c3: rgba(251, 146, 60, .46);
+  border-color: rgba(251, 176, 86, .70);
   background:
-    linear-gradient(90deg, transparent 4%, rgba(168, 85, 247, .66) 20%, rgba(251, 146, 60, .74) 48%, rgba(251, 191, 36, .76) 72%, rgba(45, 212, 191, .56) 90%, transparent 96%) top center / 100% 2.5px no-repeat,
+    linear-gradient(90deg, transparent 4%, rgba(168, 85, 247, .58) 20%, rgba(251, 146, 60, .64) 48%, rgba(251, 191, 36, .66) 72%, rgba(45, 212, 191, .48) 90%, transparent 96%) top center / 100% 2.5px no-repeat,
     linear-gradient(135deg, #160a22 0%, #1d0d0a 55%, #0c1218 100%);
   box-shadow:
-    inset 0 1px 0 rgba(254, 243, 199, .46),
-    inset 0 -14px 22px rgba(251, 146, 60, .26),
-    0 0 26px rgba(251, 146, 60, .30),
-    0 0 20px rgba(168, 85, 247, .24);
-}
-.speed-capsule.warm::before {
-  background: radial-gradient(46% 74% at 30% 40%, rgba(251, 146, 60, .96), rgba(251, 191, 36, .66) 44%, transparent 76%);
-}
-.speed-capsule.warm .speed-aurora-b {
-  background: radial-gradient(48% 74% at 70% 58%, rgba(168, 85, 247, .96), rgba(45, 212, 191, .52) 48%, transparent 78%);
-}
-.speed-capsule.warm::after {
-  background:
-    linear-gradient(90deg, transparent 0%, rgba(192, 132, 252, .68) 18%, rgba(254, 243, 199, 1) 48%, rgba(251, 146, 60, .82) 74%, rgba(94, 234, 212, .60) 90%, transparent 100%) top center / 100% 3px no-repeat,
-    radial-gradient(50% 100% at 50% 0%, rgba(253, 224, 71, .68), rgba(249, 115, 22, .34) 54%, transparent 82%);
+    inset 0 1px 0 rgba(254, 243, 199, .40),
+    inset 0 -14px 22px rgba(251, 146, 60, .22),
+    0 0 24px rgba(251, 146, 60, .24),
+    0 0 18px rgba(168, 85, 247, .20);
 }
 
 /* Tier 4: Overclock (380+ tok/s) — Full Cyber Prism Spectrum (Cyan -> Sky -> Violet -> Magenta -> Gold) */
@@ -352,44 +382,44 @@ small { font-size: 13px; }
   --orb-c1: #2dd4bf;
   --orb-c2: #f43f8e;
   --orb-c3: #fbbf24;
-  border-color: rgba(244, 114, 182, .80);
+  --orb-flare-op: .94;
+  --aurora-a1: rgba(45, 212, 191, .80);
+  --aurora-a2: rgba(56, 189, 248, .50);
+  --aurora-b1: rgba(244, 63, 142, .80);
+  --aurora-b2: rgba(251, 146, 60, .46);
+  --sheen-c1: rgba(45, 212, 191, .42);
+  --sheen-c2: rgba(255, 232, 242, .64);
+  --sheen-c3: rgba(244, 114, 182, .48);
+  border-color: rgba(244, 114, 182, .74);
   background:
-    linear-gradient(90deg, transparent 4%, rgba(45, 212, 191, .70) 16%, rgba(56, 189, 248, .72) 34%, rgba(168, 85, 247, .76) 54%, rgba(244, 63, 142, .80) 74%, rgba(251, 146, 60, .74) 90%, transparent 96%) top center / 100% 3px no-repeat,
+    linear-gradient(90deg, transparent 4%, rgba(45, 212, 191, .62) 16%, rgba(56, 189, 248, .64) 34%, rgba(168, 85, 247, .68) 54%, rgba(244, 63, 142, .70) 74%, rgba(251, 146, 60, .64) 90%, transparent 96%) top center / 100% 3px no-repeat,
     linear-gradient(135deg, #081322 0%, #190a2a 46%, #240917 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 228, 238, .52),
-    inset 0 -14px 24px rgba(244, 63, 142, .28),
-    0 0 28px rgba(244, 63, 142, .34),
-    0 0 22px rgba(168, 85, 247, .28);
-}
-.speed-capsule.hot::before {
-  background: radial-gradient(46% 74% at 28% 38%, rgba(45, 212, 191, .96), rgba(56, 189, 248, .66) 44%, transparent 76%);
-}
-.speed-capsule.hot .speed-aurora-b {
-  background: radial-gradient(50% 76% at 72% 60%, rgba(244, 63, 142, .96), rgba(251, 146, 60, .62) 44%, rgba(168, 85, 247, .48) 64%, transparent 80%);
-}
-.speed-capsule.hot::after {
-  background:
-    linear-gradient(90deg, transparent 0%, rgba(45, 212, 191, .74) 14%, rgba(125, 211, 252, .82) 32%, rgba(255, 241, 245, 1) 50%, rgba(244, 114, 182, .86) 70%, rgba(251, 191, 36, .76) 86%, transparent 100%) top center / 100% 3px no-repeat,
-    radial-gradient(50% 100% at 50% 0%, rgba(251, 207, 232, .72), rgba(168, 85, 247, .38) 54%, transparent 82%);
+    inset 0 1px 0 rgba(255, 228, 238, .44),
+    inset 0 -14px 24px rgba(244, 63, 142, .24),
+    0 0 26px rgba(244, 63, 142, .28),
+    0 0 20px rgba(168, 85, 247, .22);
 }
 
-/* Shared Dual Counter-Drifting GPU Aurora + Prism Sheen for Animated Energy Core Cards */
+/* Shared Deep-Sea Ultra-Calm GPU Aurora + Feathered Prism Ribbon (Constant Durations, Never Mutated at Runtime) */
 .speed-capsule.animated::before,
 .telemetry-hero-panel.animated::before {
   content: "";
   position: absolute;
-  inset: -65% -55%;
+  inset: -24% -20%;
   z-index: 0;
   pointer-events: none;
+  background: radial-gradient(66% 84% at 32% 42%, var(--aurora-a1), var(--aurora-a2) 48%, transparent 78%);
+  transition: background 1.8s ease, opacity 1.6s ease;
   will-change: transform, opacity;
-  animation: speed-aurora-drift var(--speed-aurora-dur, 9.5s) ease-in-out infinite;
+  animation: speed-aurora-drift 18s ease-in-out infinite;
 }
 .speed-capsule.animated .speed-aurora-b,
 .telemetry-hero-panel.animated .speed-aurora-b {
   display: block;
+  background: radial-gradient(66% 84% at 68% 58%, var(--aurora-b1), var(--aurora-b2) 50%, transparent 80%);
   will-change: transform, opacity;
-  animation: speed-aurora-counter var(--speed-aurora-b-dur, 12s) ease-in-out infinite;
+  animation: speed-aurora-counter 24s ease-in-out infinite;
 }
 .speed-capsule.animated::after,
 .telemetry-hero-panel.animated::after {
@@ -397,12 +427,16 @@ small { font-size: 13px; }
   position: absolute;
   top: 0;
   left: 0;
-  width: 72%;
-  height: 18px;
+  width: 92%;
+  height: 16px;
   z-index: 3;
   pointer-events: none;
+  background:
+    linear-gradient(90deg, transparent 0%, var(--sheen-c1) 24%, var(--sheen-c2) 50%, var(--sheen-c3) 76%, transparent 100%) top center / 100% 2.5px no-repeat,
+    radial-gradient(54% 100% at 50% 0%, var(--sheen-c2), transparent 82%);
+  transition: background 1.8s ease, opacity 1.6s ease;
   will-change: transform, opacity;
-  animation: speed-prism-sheen var(--speed-sheen-dur, 8.5s) ease-in-out infinite;
+  animation: speed-prism-sheen 16s ease-in-out infinite;
 }
 .speed-capsule[aria-pressed=true] {
   border-color: #e6f6ff;
@@ -412,7 +446,7 @@ small { font-size: 13px; }
     0 0 22px color-mix(in srgb, var(--speed-accent) 44%, rgba(125, 211, 252, .26));
 }
 
-/* Organic Liquid Aurora / Siri-like Plasma Orb (Pure GPU Transform + Opacity) */
+/* Organic Liquid Aurora / Siri-like Plasma Orb (Pure GPU Transform + Opacity, Constant Serene Cadence) */
 .speed-orb {
   position: relative;
   width: 22px;
@@ -424,6 +458,7 @@ small { font-size: 13px; }
   background: radial-gradient(circle at 38% 34%, #263144 0%, #101622 65%, #070a10 100%);
   border: 1px solid rgba(160, 173, 191, .32);
   box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, .22), inset 0 -2px 4px rgba(0, 0, 0, .55);
+  transition: border-color 1.4s ease, box-shadow 1.6s ease;
 }
 .speed-orb::after {
   content: "";
@@ -454,6 +489,7 @@ small { font-size: 13px; }
 .speed-orb .orb-flare {
   z-index: 3;
   opacity: 0;
+  transition: opacity 1.6s ease;
 }
 
 .speed-capsule.animated .speed-orb,
@@ -461,9 +497,9 @@ small { font-size: 13px; }
   background: radial-gradient(circle at 50% 50%, #10182a 0%, #050812 100%);
   border-color: color-mix(in srgb, var(--speed-accent) 68%, rgba(255, 255, 255, .44));
   box-shadow:
-    0 0 14px color-mix(in srgb, var(--speed-accent) 56%, transparent),
-    0 0 5px color-mix(in srgb, var(--orb-c3) 48%, transparent),
-    inset 0 1px 2px rgba(255, 255, 255, .48);
+    0 0 14px color-mix(in srgb, var(--speed-accent) 52%, transparent),
+    0 0 5px color-mix(in srgb, var(--orb-c3) 44%, transparent),
+    inset 0 1px 2px rgba(255, 255, 255, .46);
 }
 .speed-capsule.animated .speed-orb .orb-core,
 .telemetry-hero-panel.animated .speed-orb .orb-core {
@@ -471,27 +507,23 @@ small { font-size: 13px; }
     radial-gradient(52% 52% at 32% 30%, var(--orb-c1) 0%, color-mix(in srgb, var(--orb-c1) 42%, transparent) 55%, transparent 80%),
     radial-gradient(50% 50% at 72% 70%, var(--orb-c2) 0%, transparent 72%);
   will-change: transform, opacity;
-  animation: orb-spin-cw var(--speed-orb-dur, 7.8s) linear infinite;
+  animation: orb-spin-cw 12s linear infinite;
 }
 .speed-capsule.animated .speed-orb .orb-swirl,
 .telemetry-hero-panel.animated .speed-orb .orb-swirl {
-  opacity: .92;
+  opacity: .88;
   background:
     radial-gradient(50% 48% at 68% 28%, var(--orb-c3) 0%, color-mix(in srgb, var(--orb-c3) 38%, transparent) 54%, transparent 78%),
     radial-gradient(46% 46% at 28% 72%, var(--orb-c2) 0%, transparent 74%);
   will-change: transform, opacity;
-  animation: orb-spin-ccw var(--speed-orb-swirl-dur, 11s) linear infinite;
+  animation: orb-spin-ccw 16s linear infinite;
 }
 .speed-capsule.animated .speed-orb .orb-flare,
 .telemetry-hero-panel.animated .speed-orb .orb-flare {
-  opacity: .94;
-  background: radial-gradient(34% 34% at 44% 42%, rgba(255, 255, 255, .94) 0%, color-mix(in srgb, var(--speed-accent) 62%, transparent) 42%, transparent 72%);
+  opacity: var(--orb-flare-op, .76);
+  background: radial-gradient(36% 36% at 44% 42%, rgba(255, 255, 255, .86) 0%, color-mix(in srgb, var(--speed-accent) 56%, transparent) 44%, transparent 74%);
   will-change: transform, opacity;
-  animation: orb-flare-drift calc(var(--speed-orb-dur, 7.8s) * .88) ease-in-out infinite;
-}
-.speed-capsule.waiting .speed-orb .orb-flare,
-.telemetry-hero-panel.waiting .speed-orb .orb-flare {
-  opacity: .64;
+  animation: orb-flare-drift 14s ease-in-out infinite;
 }
 
 .speed-val {
@@ -2225,16 +2257,41 @@ small { font-size: 13px; }
   gap: 12px;
 }
 .telemetry-hero-panel {
-  --speed-aurora-lo: .30;
-  --speed-aurora-hi: .92;
-  --speed-sheen-hi: .92;
+  --speed-aurora-lo: .44;
+  --speed-aurora-hi: .80;
+  --speed-sheen-hi: .52;
+  --orb-flare-op: .66;
   --speed-accent: #7dd3fc;
   --orb-c1: #38bdf8;
   --orb-c2: #2dd4bf;
   --orb-c3: #818cf8;
+  --aurora-a1: rgba(56, 189, 248, .62);
+  --aurora-a2: rgba(45, 212, 191, .34);
+  --aurora-b1: rgba(129, 140, 248, .60);
+  --aurora-b2: rgba(56, 189, 248, .28);
+  --sheen-c1: rgba(56, 189, 248, .30);
+  --sheen-c2: rgba(206, 238, 255, .48);
+  --sheen-c3: rgba(129, 140, 248, .32);
   position: relative;
   isolation: isolate;
   overflow: hidden;
+  transition:
+    background 1.8s ease,
+    opacity 1.6s ease,
+    border-color 1.4s ease,
+    box-shadow 1.6s ease,
+    --speed-accent 1.6s ease,
+    --orb-c1 1.8s ease,
+    --orb-c2 1.8s ease,
+    --orb-c3 1.8s ease,
+    --aurora-a1 1.8s ease,
+    --aurora-a2 1.8s ease,
+    --aurora-b1 1.8s ease,
+    --aurora-b2 1.8s ease,
+    --sheen-c1 1.8s ease,
+    --sheen-c2 1.8s ease,
+    --sheen-c3 1.8s ease,
+    --orb-flare-op 1.6s ease;
 }
 .telemetry-hero-panel > :not(.speed-aurora-b) { position: relative; z-index: 2; }
 .telemetry-hero-panel.waiting,
@@ -2243,79 +2300,65 @@ small { font-size: 13px; }
   --orb-c1: #38bdf8;
   --orb-c2: #2dd4bf;
   --orb-c3: #818cf8;
+  --orb-flare-op: .66;
+  --aurora-a1: rgba(56, 189, 248, .62);
+  --aurora-a2: rgba(45, 212, 191, .34);
+  --aurora-b1: rgba(129, 140, 248, .60);
+  --aurora-b2: rgba(56, 189, 248, .28);
+  --sheen-c1: rgba(56, 189, 248, .30);
+  --sheen-c2: rgba(206, 238, 255, .48);
+  --sheen-c3: rgba(129, 140, 248, .32);
   border-color: rgba(96, 198, 255, .44);
   background: linear-gradient(180deg, #07101f 0%, #050811 100%);
 }
-.telemetry-hero-panel.waiting::before,
-.telemetry-hero-panel.cool::before {
-  background: radial-gradient(48% 66% at 30% 34%, rgba(56, 189, 248, .78), rgba(45, 212, 191, .44) 46%, transparent 76%);
-}
-.telemetry-hero-panel.waiting .speed-aurora-b,
-.telemetry-hero-panel.cool .speed-aurora-b {
-  background: radial-gradient(48% 66% at 72% 62%, rgba(129, 140, 248, .76), rgba(56, 189, 248, .36) 46%, transparent 76%);
-}
-.telemetry-hero-panel.waiting::after,
-.telemetry-hero-panel.cool::after {
-  background:
-    linear-gradient(90deg, transparent 0%, rgba(56, 189, 248, .50) 24%, rgba(224, 242, 254, .95) 50%, rgba(165, 180, 252, .56) 76%, transparent 100%) top center / 100% 3px no-repeat,
-    radial-gradient(50% 100% at 50% 0%, rgba(125, 211, 252, .46), transparent 82%);
-}
+.telemetry-hero-panel.waiting { --orb-flare-op: .50; }
 .telemetry-hero-panel.steady {
   --speed-accent: #5eead4;
   --orb-c1: #2dd4bf;
   --orb-c2: #38bdf8;
   --orb-c3: #c084fc;
+  --orb-flare-op: .76;
+  --aurora-a1: rgba(20, 214, 192, .66);
+  --aurora-a2: rgba(56, 189, 248, .40);
+  --aurora-b1: rgba(168, 85, 247, .64);
+  --aurora-b2: rgba(236, 72, 153, .36);
+  --sheen-c1: rgba(45, 212, 191, .34);
+  --sheen-c2: rgba(214, 248, 252, .52);
+  --sheen-c3: rgba(192, 132, 252, .38);
   border-color: rgba(110, 231, 224, .50);
   background: linear-gradient(135deg, #06131c 0%, #090c1d 55%, #12081e 100%);
-}
-.telemetry-hero-panel.steady::before {
-  background: radial-gradient(46% 68% at 28% 34%, rgba(20, 214, 192, .84), rgba(56, 189, 248, .54) 46%, transparent 76%);
-}
-.telemetry-hero-panel.steady .speed-aurora-b {
-  background: radial-gradient(48% 68% at 72% 64%, rgba(168, 85, 247, .82), rgba(236, 72, 153, .46) 48%, transparent 76%);
-}
-.telemetry-hero-panel.steady::after {
-  background:
-    linear-gradient(90deg, transparent 0%, rgba(45, 212, 191, .56) 20%, rgba(236, 254, 255, .96) 48%, rgba(192, 132, 252, .64) 74%, rgba(244, 114, 182, .44) 90%, transparent 100%) top center / 100% 3px no-repeat,
-    radial-gradient(50% 100% at 50% 0%, rgba(153, 246, 228, .50), rgba(168, 85, 247, .22) 56%, transparent 82%);
 }
 .telemetry-hero-panel.warm {
   --speed-accent: #fcd34d;
   --orb-c1: #fbbf24;
   --orb-c2: #fb923c;
   --orb-c3: #a855f7;
+  --orb-flare-op: .86;
+  --aurora-a1: rgba(251, 146, 60, .68);
+  --aurora-a2: rgba(251, 191, 36, .42);
+  --aurora-b1: rgba(168, 85, 247, .66);
+  --aurora-b2: rgba(45, 212, 191, .34);
+  --sheen-c1: rgba(192, 132, 252, .36);
+  --sheen-c2: rgba(254, 240, 199, .54);
+  --sheen-c3: rgba(251, 146, 60, .40);
   border-color: rgba(251, 176, 86, .54);
   background: linear-gradient(135deg, #160a22 0%, #1c0c09 55%, #0c1218 100%);
-}
-.telemetry-hero-panel.warm::before {
-  background: radial-gradient(46% 68% at 28% 34%, rgba(251, 146, 60, .86), rgba(251, 191, 36, .54) 46%, transparent 76%);
-}
-.telemetry-hero-panel.warm .speed-aurora-b {
-  background: radial-gradient(48% 68% at 72% 64%, rgba(168, 85, 247, .84), rgba(45, 212, 191, .44) 48%, transparent 78%);
-}
-.telemetry-hero-panel.warm::after {
-  background:
-    linear-gradient(90deg, transparent 0%, rgba(192, 132, 252, .56) 18%, rgba(254, 243, 199, .96) 48%, rgba(251, 146, 60, .68) 74%, rgba(94, 234, 212, .48) 90%, transparent 100%) top center / 100% 3px no-repeat,
-    radial-gradient(50% 100% at 50% 0%, rgba(253, 224, 71, .52), rgba(249, 115, 22, .26) 54%, transparent 82%);
 }
 .telemetry-hero-panel.hot {
   --speed-accent: #f9a8d4;
   --orb-c1: #2dd4bf;
   --orb-c2: #f43f8e;
   --orb-c3: #fbbf24;
+  --orb-flare-op: .94;
+  --aurora-a1: rgba(45, 212, 191, .68);
+  --aurora-a2: rgba(56, 189, 248, .42);
+  --aurora-b1: rgba(244, 63, 142, .68);
+  --aurora-b2: rgba(251, 146, 60, .40);
+  --sheen-c1: rgba(45, 212, 191, .38);
+  --sheen-c2: rgba(255, 232, 242, .56);
+  --sheen-c3: rgba(244, 114, 182, .42);
   border-color: rgba(244, 114, 182, .60);
   background: linear-gradient(135deg, #081322 0%, #190a2a 48%, #240917 100%);
-}
-.telemetry-hero-panel.hot::before {
-  background: radial-gradient(46% 68% at 28% 34%, rgba(45, 212, 191, .86), rgba(56, 189, 248, .54) 46%, transparent 76%);
-}
-.telemetry-hero-panel.hot .speed-aurora-b {
-  background: radial-gradient(50% 70% at 72% 64%, rgba(244, 63, 142, .86), rgba(251, 146, 60, .52) 46%, rgba(168, 85, 247, .40) 64%, transparent 80%);
-}
-.telemetry-hero-panel.hot::after {
-  background:
-    linear-gradient(90deg, transparent 0%, rgba(45, 212, 191, .64) 14%, rgba(125, 211, 252, .72) 32%, rgba(255, 241, 245, .98) 50%, rgba(244, 114, 182, .74) 70%, rgba(251, 191, 36, .66) 86%, transparent 100%) top center / 100% 3px no-repeat,
-    radial-gradient(50% 100% at 50% 0%, rgba(251, 207, 232, .58), rgba(168, 85, 247, .30) 54%, transparent 82%);
 }
 .telemetry-hero-panel.animated .telemetry-channels {
   background: rgba(5, 8, 15, .52);
@@ -2862,9 +2905,9 @@ textarea { min-height: 74px; resize: vertical; }
 }
 .ambient .speed-capsule.animated,
 .ambient .telemetry-hero-panel.animated {
-  --speed-aurora-lo: .22;
-  --speed-aurora-hi: .78;
-  --speed-sheen-hi: .78;
+  --speed-aurora-lo: .30;
+  --speed-aurora-hi: .62;
+  --speed-sheen-hi: .38;
 }
 .offline.ambient .deck-body, .offline.ambient .top { filter: grayscale(1) brightness(.45); }
 .offline .speed-capsule.animated::before,
@@ -2922,57 +2965,61 @@ textarea { min-height: 74px; resize: vertical; }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
-/* Iridescent Liquid Aurora & Plasma Orb GPU Keyframes */
+/* Deep-Sea Ultra-Calm Liquid Aurora & Serene Plasma Orb GPU Keyframes (Micro-Amplitude <= ±6%, Scale 0.98<->1.04) */
 @keyframes speed-aurora-drift {
   0%, 100% {
-    opacity: var(--speed-aurora-lo, .34);
-    transform: translate3d(-28%, -18%, 0) rotate(-18deg) scale(.86);
+    opacity: var(--speed-aurora-lo, .48);
+    transform: translate3d(-5%, -3%, 0) scale(.98);
   }
   50% {
-    opacity: var(--speed-aurora-hi, 1);
-    transform: translate3d(32%, 18%, 0) rotate(22deg) scale(1.18);
+    opacity: var(--speed-aurora-hi, .86);
+    transform: translate3d(5%, 3%, 0) scale(1.04);
   }
 }
 @keyframes speed-aurora-counter {
   0%, 100% {
-    opacity: var(--speed-aurora-hi, .96);
-    transform: translate3d(30%, 16%, 0) rotate(20deg) scale(1.14);
+    opacity: var(--speed-aurora-hi, .82);
+    transform: translate3d(6%, 2%, 0) scale(1.03);
   }
   50% {
-    opacity: var(--speed-aurora-lo, .34);
-    transform: translate3d(-30%, -16%, 0) rotate(-18deg) scale(.84);
+    opacity: var(--speed-aurora-lo, .44);
+    transform: translate3d(-6%, -2%, 0) scale(.98);
   }
 }
 @keyframes speed-prism-sheen {
   0% {
     opacity: 0;
-    transform: translate3d(-90%, 0, 0);
+    transform: translate3d(-24%, 0, 0);
   }
-  18% {
-    opacity: var(--speed-sheen-hi, .96);
+  25% {
+    opacity: var(--speed-sheen-hi, .56);
   }
-  74% {
-    opacity: var(--speed-sheen-hi, .96);
+  50% {
+    opacity: var(--speed-sheen-hi, .56);
+    transform: translate3d(8%, 0, 0);
   }
-  94%, 100% {
+  75% {
+    opacity: var(--speed-sheen-hi, .56);
+  }
+  100% {
     opacity: 0;
-    transform: translate3d(180%, 0, 0);
+    transform: translate3d(38%, 0, 0);
   }
 }
 @keyframes orb-spin-cw {
-  0% { transform: rotate(0deg) translate3d(6%, -4%, 0) scale(.94); }
-  50% { transform: rotate(180deg) translate3d(-6%, 5%, 0) scale(1.10); }
-  100% { transform: rotate(360deg) translate3d(6%, -4%, 0) scale(.94); }
+  0% { transform: rotate(0deg) translate3d(4%, -3%, 0) scale(.96); }
+  50% { transform: rotate(180deg) translate3d(-4%, 3%, 0) scale(1.04); }
+  100% { transform: rotate(360deg) translate3d(4%, -3%, 0) scale(.96); }
 }
 @keyframes orb-spin-ccw {
-  0% { transform: rotate(360deg) translate3d(-7%, 5%, 0) scale(1.06); }
-  50% { transform: rotate(180deg) translate3d(7%, -5%, 0) scale(.90); }
-  100% { transform: rotate(0deg) translate3d(-7%, 5%, 0) scale(1.06); }
+  0% { transform: rotate(360deg) translate3d(-4%, 3%, 0) scale(1.03); }
+  50% { transform: rotate(180deg) translate3d(4%, -3%, 0) scale(.95); }
+  100% { transform: rotate(0deg) translate3d(-4%, 3%, 0) scale(1.03); }
 }
 @keyframes orb-flare-drift {
-  0%, 100% { opacity: .66; transform: translate3d(-16%, -12%, 0) scale(.84); }
-  33% { opacity: 1; transform: translate3d(18%, -10%, 0) scale(1.12); }
-  66% { opacity: .82; transform: translate3d(10%, 18%, 0) scale(.94); }
+  0%, 100% { opacity: calc(var(--orb-flare-op, .76) * .72); transform: translate3d(-9%, -7%, 0) scale(.92); }
+  33% { opacity: var(--orb-flare-op, .76); transform: translate3d(10%, -6%, 0) scale(1.05); }
+  66% { opacity: calc(var(--orb-flare-op, .76) * .86); transform: translate3d(6%, 10%, 0) scale(.96); }
 }
 @keyframes kpi-segment-glow {
   0%, 100% {
@@ -3311,7 +3358,16 @@ textarea { min-height: 74px; resize: vertical; }
   .needs-collapse,
   .pager-dot i,
   .auto-progress i,
-  .bot-grid.rebounding {
+  .bot-grid.rebounding,
+  .speed-capsule,
+  .telemetry-hero-panel,
+  .speed-capsule::before,
+  .speed-capsule::after,
+  .speed-aurora-b,
+  .telemetry-hero-panel::before,
+  .telemetry-hero-panel::after,
+  .speed-orb,
+  .speed-orb .orb-flare {
     transition: none;
   }
   .bot-tile.running::before,

@@ -977,7 +977,7 @@ test('toolName maps to <=10-char Chinese micro-actions and summarizes single, pa
   assert.equal(stalledSummary.label, '疑似卡顿 · 8m 无进展')
 })
 
-test('telemetry display helpers classify iridescent speed tiers, adaptive motion durations and format token counters cleanly', () => {
+test('telemetry display helpers classify iridescent speed tiers, constant deep-sea motion durations and format token counters cleanly', () => {
   const mk = (phase: 'active' | 'waiting' | 'idle' | 'unavailable', total: number | null) => ({
     ...emptyTelemetry(0, phase),
     totalTokPerSec: total
@@ -991,20 +991,21 @@ test('telemetry display helpers classify iridescent speed tiers, adaptive motion
   assert.deepEqual(speedDisplay(mk('active', 420)), { text: '420', tier: 'hot', active: true, animated: true })
 
   const dIdle = speedMotionDurations('idle')
+  const dUnavail = speedMotionDurations('unavailable')
   const dWait = speedMotionDurations('waiting')
   const dCool = speedMotionDurations('cool')
   const dSteady = speedMotionDurations('steady')
   const dWarm = speedMotionDurations('warm')
   const dHot = speedMotionDurations('hot')
+  const deepSea = { aurora: 18, auroraCounter: 24, sheen: 16, orb: 12, orbSwirl: 16 }
   assert.deepEqual(dIdle, { aurora: 0, auroraCounter: 0, sheen: 0, orb: 0, orbSwirl: 0 })
-  assert.deepEqual(dWait, { aurora: 12, auroraCounter: 15, sheen: 11, orb: 10, orbSwirl: 14 })
-  assert.deepEqual(dCool, dWait)
-  assert.deepEqual(dSteady, { aurora: 9.5, auroraCounter: 12, sheen: 8.5, orb: 7.8, orbSwirl: 11 })
-  assert.deepEqual(dWarm, { aurora: 7.2, auroraCounter: 9.2, sheen: 6.6, orb: 5.8, orbSwirl: 8.2 })
-  assert.deepEqual(dHot, { aurora: 5.6, auroraCounter: 7.0, sheen: 5.2, orb: 4.6, orbSwirl: 6.4 })
-  for (const key of ['aurora', 'auroraCounter', 'sheen', 'orb', 'orbSwirl'] as const) {
-    assert(dCool[key] > dSteady[key] && dSteady[key] > dWarm[key] && dWarm[key] > dHot[key])
-  }
+  assert.deepEqual(dUnavail, dIdle)
+  // All animated tiers share identical ultra-calm deep-sea durations to prevent CSS animation phase jumps on tier shifts
+  assert.deepEqual(dWait, deepSea)
+  assert.deepEqual(dCool, deepSea)
+  assert.deepEqual(dSteady, deepSea)
+  assert.deepEqual(dWarm, deepSea)
+  assert.deepEqual(dHot, deepSea)
 
   assert.equal(formatTokens(850), '850')
   assert.equal(formatTokens(1_540), '1.54K')

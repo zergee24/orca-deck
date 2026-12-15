@@ -7,7 +7,7 @@ import {
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
   formatCacheHitRate, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
   isSessionStalled, needsStatusKind, PIXEL_SHIFT_INTERVAL_MS, pixelShiftAt, pickDraft, primaryText, quotaLevel,
-  runningMotionDurations, sessionElapsedMs, sessionSilentMs, speedDisplay, speedMotionDurations, store, stored, summarizeRunningBot,
+  runningMotionDurations, sessionElapsedMs, sessionSilentMs, speedDisplay, store, stored, summarizeRunningBot,
   tightestQuotaWindow, tileStateLabel, tileTone, toolActionSessionLabel, worstQuotaLevel,
   type AckedErrors, type Draft, type NeedsStatusKind
 } from './state.ts'
@@ -541,14 +541,6 @@ function App() {
   const showFullscreen = document.fullscreenEnabled && !matchMedia('(display-mode: standalone)').matches
   const telemetry = snapshot?.telemetry ?? emptyTelemetry(now, runningCount > 0 ? 'waiting' : 'idle')
   const speed = speedDisplay(telemetry)
-  const speedDur = speedMotionDurations(speed.tier)
-  const speedStyle: (React.CSSProperties & Record<string, string | number | undefined>) | undefined = speed.animated ? {
-    '--speed-aurora-dur': `${speedDur.aurora}s`,
-    '--speed-aurora-b-dur': `${speedDur.auroraCounter}s`,
-    '--speed-sheen-dur': `${speedDur.sheen}s`,
-    '--speed-orb-dur': `${speedDur.orb}s`,
-    '--speed-orb-swirl-dur': `${speedDur.orbSwirl}s`
-  } : undefined
 
   const inspectorAccent = selected.type === 'bot' ? 'accent-sky'
     : selected.type === 'item' ? 'accent-needs'
@@ -590,7 +582,6 @@ function App() {
         </div>
         <button
           className={`speed-capsule ${speed.tier} ${speed.animated ? 'animated' : ''} ${speed.active ? 'active' : 'dormant'}`}
-          style={speedStyle}
           aria-pressed={selected.type === 'telemetry'}
           aria-label={`全军团实时吞吐 ${speed.text} tok/s`}
           data-speed-phase={telemetry.phase}
@@ -1132,14 +1123,6 @@ function SessionList({ sessions, now, onFocus, errorAcked }: {
 
 function TelemetryView({ telemetry, now }: { telemetry: Telemetry; now: number }) {
   const speed = speedDisplay(telemetry)
-  const speedDur = speedMotionDurations(speed.tier)
-  const heroStyle: (React.CSSProperties & Record<string, string | number | undefined>) | undefined = speed.animated ? {
-    '--speed-aurora-dur': `${speedDur.aurora}s`,
-    '--speed-aurora-b-dur': `${speedDur.auroraCounter}s`,
-    '--speed-sheen-dur': `${speedDur.sheen}s`,
-    '--speed-orb-dur': `${speedDur.orb}s`,
-    '--speed-orb-swirl-dur': `${speedDur.orbSwirl}s`
-  } : undefined
   const phaseLabel =
     telemetry.phase === 'active' ? '实时输出' :
     telemetry.phase === 'waiting' ? '等待样本' :
@@ -1155,7 +1138,6 @@ function TelemetryView({ telemetry, now }: { telemetry: Telemetry; now: number }
   return <div className="telemetry-stack">
     <section
       className={`telemetry-panel telemetry-hero-panel ${speed.tier} ${speed.animated ? 'animated' : ''} ${speed.active ? 'active' : 'dormant'}`}
-      style={heroStyle}
       data-telemetry-tier={speed.tier}
     >
       <span className="speed-aurora-b" aria-hidden="true" />
