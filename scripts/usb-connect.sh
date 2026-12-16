@@ -2,6 +2,10 @@
 set -euo pipefail
 
 resolve_adb() {
+  if [[ -n "${ORCA_DECK_ADB_PATH:-}" && -x "${ORCA_DECK_ADB_PATH}" ]]; then
+    printf '%s\n' "${ORCA_DECK_ADB_PATH}"
+    return 0
+  fi
   if [[ -n "${ORCA_DECK_ADB_BIN:-}" && -x "${ORCA_DECK_ADB_BIN}" ]]; then
     printf '%s\n' "${ORCA_DECK_ADB_BIN}"
     return 0
@@ -12,10 +16,16 @@ resolve_adb() {
   fi
   local candidate
   for candidate in \
+    "${ANDROID_HOME:+${ANDROID_HOME}/platform-tools/adb}" \
+    "${ANDROID_SDK_ROOT:+${ANDROID_SDK_ROOT}/platform-tools/adb}" \
     "$HOME/Library/Android/sdk/platform-tools/adb" \
+    "$HOME/Android/Sdk/platform-tools/adb" \
     /opt/homebrew/bin/adb \
-    /usr/local/bin/adb; do
-    if [[ -x "$candidate" ]]; then
+    /usr/local/bin/adb \
+    /opt/homebrew/share/android-commandlinetools/platform-tools/adb \
+    /usr/local/share/android-commandlinetools/platform-tools/adb \
+    /usr/bin/adb; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
       printf '%s\n' "$candidate"
       return 0
     fi
@@ -25,7 +35,7 @@ resolve_adb() {
 
 adb="$(resolve_adb || true)"
 [[ -n "$adb" ]] || {
-  echo '未找到 adb，请先安装 Android platform-tools（例如 brew install --cask android-platform-tools）或设置 ORCA_DECK_ADB_BIN' >&2
+  echo '未找到 adb，请先安装 Android platform-tools（例如 brew install --cask android-platform-tools）或设置 ORCA_DECK_ADB_PATH' >&2
   exit 1
 }
 

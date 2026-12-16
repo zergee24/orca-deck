@@ -23,7 +23,8 @@ while [[ $# -gt 0 ]]; do
   ORCA_DECK_LAN            手动指定局域网 IPv4
   ORCA_DECK_NODE_BIN       手动指定 node 可执行文件路径（需 Node.js >= 22）
   ORCA_BIN                 手动指定 orca CLI 路径
-  ORCA_DECK_ADB_BIN        手动指定 adb 路径
+  ORCA_DECK_ADB_PATH       手动指定 adb 路径（兼容 ORCA_DECK_ADB_BIN）
+  ORCA_DECK_ADB_BIN        手动指定 adb 路径（ORCA_DECK_ADB_PATH 的兼容别名）
   ORCA_DECK_LAUNCHD_LABEL  自定义 LaunchAgent label（默认 com.orca-deck）
 EOF
       exit 0
@@ -141,6 +142,10 @@ resolve_orca() {
 }
 
 resolve_adb() {
+  if [[ -n "${ORCA_DECK_ADB_PATH:-}" && -x "${ORCA_DECK_ADB_PATH}" ]]; then
+    printf '%s\n' "${ORCA_DECK_ADB_PATH}"
+    return 0
+  fi
   if [[ -n "${ORCA_DECK_ADB_BIN:-}" && -x "${ORCA_DECK_ADB_BIN}" ]]; then
     printf '%s\n' "${ORCA_DECK_ADB_BIN}"
     return 0
@@ -151,10 +156,16 @@ resolve_adb() {
   fi
   local p
   for p in \
+    "${ANDROID_HOME:+${ANDROID_HOME}/platform-tools/adb}" \
+    "${ANDROID_SDK_ROOT:+${ANDROID_SDK_ROOT}/platform-tools/adb}" \
     "$HOME/Library/Android/sdk/platform-tools/adb" \
+    "$HOME/Android/Sdk/platform-tools/adb" \
     /opt/homebrew/bin/adb \
-    /usr/local/bin/adb; do
-    if [[ -x "$p" ]]; then
+    /usr/local/bin/adb \
+    /opt/homebrew/share/android-commandlinetools/platform-tools/adb \
+    /usr/local/share/android-commandlinetools/platform-tools/adb \
+    /usr/bin/adb; do
+    if [[ -n "$p" && -x "$p" ]]; then
       printf '%s\n' "$p"
       return 0
     fi
@@ -262,7 +273,9 @@ prog_json="$("$node_bin" -e '
 if [[ -n "$orca_bin" && "$orca_bin" != "/Applications/Orca.app/Contents/Resources/bin/orca" ]]; then
   /usr/bin/plutil -insert EnvironmentVariables.ORCA_BIN -string "$orca_bin" "$tmp"
 fi
-if [[ -n "${ORCA_DECK_ADB_BIN:-}" && -n "$adb_bin" ]]; then
+if [[ -n "${ORCA_DECK_ADB_PATH:-}" && -n "$adb_bin" ]]; then
+  /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_ADB_PATH -string "$adb_bin" "$tmp"
+elif [[ -n "${ORCA_DECK_ADB_BIN:-}" && -n "$adb_bin" ]]; then
   /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_ADB_BIN -string "$adb_bin" "$tmp"
 fi
 /usr/bin/plutil -replace StandardOutPath -string "$logs/stdout.log" "$tmp"

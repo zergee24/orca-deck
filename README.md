@@ -122,10 +122,11 @@ ORCA DECK 严格遵循 4/8px 空间网格与同心圆角体系，针对三类常
 
 服务启动后内置 `AdbKeepalive` 后台巡检（每 10 秒）：
 
-- **复用已有 `adb` server**：自动检测当前已监听的 `adb` 端口（如 `5480` / `5037`），**不另起竞争性守护进程**，避免与 Android Studio 或其他调试工具冲突；
+- **复用已有 `adb` server**：当本机已有 1 个或多个活跃 `adb` server（如 `5480` / `5037` 等端口）时严格保持只读探活与复用，**绝不另起竞争性守护进程、绝不 `kill-server`**，避免与 Android Studio 或其他调试工具冲突；
+- **无活跃 `adb` 时安全自动拉起兜底**：仅当确认本机完全没有运行/监听中的 `adb` server 时（二次确认 + 并发锁 + 失败指数退避），自动拉起单一 `adb` 守护进程并恢复 `reverse`；端口优先顺序：`ORCA_DECK_ADB_PORT` → 本进程已记忆的外部 `adb` 端口 → 默认 `5037`；
 - **仅转发已授权实体设备**：自动跳过 `emulator-*`、离线及未授权设备，自动建立并恢复 `adb reverse tcp:3722 tcp:3722`；
-- **静默降级**：未安装 `adb` 或未运行 `adb` server 时静默跳过，不影响局域网 HTTPS 通道；
-- 可选环境变量：`ORCA_DECK_ADB_BIN`、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`。
+- **静默降级与稳健探测**：支持 `ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 及常见跨机安装路径；未安装 `adb` 时静默跳过，且不会把非 `ENOENT` 临时探测错误或外置卷瞬时离线误报为未安装；
+- 可选环境变量：`ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`。
 - 手动单次建立或移除 USB 端口转发：
 
 ```sh
