@@ -1146,9 +1146,41 @@ try {
   await verifyCompactViewport(1143, 686)
   await verifyCompactViewport(1000, 600)
 
+  // Verify browser mode pairing copy, one-time direct-open 302 redirect (clean URL) & single-use replay rejection
+  const browserAccess = new Access(directory)
+  const browserWeb = new Web(deck, browserAccess, join(process.cwd(), 'dist'), undefined, 'browser')
+  let browserOrigin = ''
+  const browserServer = createServer((req, res) => void browserWeb.handle({ channel: 'usb', origin: browserOrigin }, req, res))
+  await new Promise<void>(resolve => browserServer.listen(0, '127.0.0.1', resolve))
+  browserOrigin = 'http://localhost:' + (browserServer.address() as { port: number }).port
+  const browserCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const browserPage = await browserCtx.newPage()
+  browserPage.on('pageerror', error => errors.push(error.message))
+  try {
+    await browserPage.goto(browserOrigin)
+    await browserPage.getByRole('heading', { name: '配对本机浏览器' }).waitFor()
+    const pairCopy = await browserPage.locator('main.pair').innerText()
+    assert.match(pairCopy, /npm run open/)
+    assert.match(pairCopy, /本机浏览器模式说明/)
+    assert.doesNotMatch(pairCopy, /Y900|adb reverse/)
+    assert.equal(await browserPage.locator('main.pair').getAttribute('data-mode'), 'browser')
+
+    const launch = browserAccess.launchToken('E2E Browser')
+    const directUrl = `${browserOrigin}/?pair=${launch.token}`
+    await browserPage.goto(directUrl)
+    await browserPage.locator('main.deck[data-mode="browser"]').waitFor()
+    assert.equal(browserPage.url(), `${browserOrigin}/`)
+    const replayStatus = await browserPage.evaluate(async url => (await fetch(url, { redirect: 'manual' })).status, directUrl)
+    assert.equal(replayStatus, 401)
+  } finally {
+    await browserCtx.close()
+    browserServer.closeAllConnections()
+    await new Promise<void>(resolve => browserServer.close(() => resolve()))
+  }
+
   assert.equal(mocked.captured().calls, 0)
   assert.deepEqual(errors, [])
-  console.log('Chrome 1280×800、Y900 1536×1024 与 iPlay 40 (1143×686 & 1000×600) 零溢出、Apple 同心圆角与对齐、48px 触区、全卡状态着色、右栏大字号、滑动翻页与防误触、主色 KPI、灯点与聚焦顺序、未读标记、Wake Lock focus、45s 回位、改字、IME、断线与无真实发送通过')
+  console.log('Chrome 1280×800、Y900 1536×1024 与 iPlay 40 (1143×686 & 1000×600) 零溢出、Apple 同心圆角与对齐、48px 触区、全卡状态着色、右栏大字号、滑动翻页与防误触、主色 KPI、灯点与聚焦顺序、未读标记、Wake Lock focus、45s 回位、改字、IME、断线、本机浏览器模式直开与无真实发送通过')
 } finally {
   await browser.close()
   server.closeAllConnections()

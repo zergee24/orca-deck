@@ -5,8 +5,38 @@ umask 077
 root="$(cd "$(dirname "$0")/.." && pwd)"
 uid="$(id -u)"
 label="${ORCA_DECK_LAUNCHD_LABEL:-com.orca-deck}"
+config_dir="${ORCA_DECK_DIR:-$HOME/.config/orca-deck}"
 dry_run=0
+mode_arg=""
+usb_port_arg=""
 lan_arg=""
+
+usage() {
+  cat <<'EOF'
+用法：bash scripts/install-launchd.sh [--mode adb|browser] [--port 3722] [--dry-run] [Mac 局域网 IPv4]
+
+运行模式：
+  adb      ADB 平板副屏模式（USB adb reverse 自动保活 + 局域网 HTTPS，适合 Android 平板副屏）
+  browser  本机浏览器模式（纯本机 http://localhost:3722，免 ADB、免证书，直接在电脑浏览器/副屏窗口打开）
+
+说明：
+  - 在交互终端运行且未指定 --mode / ORCA_DECK_MODE 时，会弹出模式选择菜单。
+  - 在非交互环境运行且未指定时，优先沿用 config.json 中已保存的模式，否则默认 adb。
+  - adb 模式不传 IP 时自动探测当前 Mac 活跃局域网 IPv4（优先默认路由网卡与 en0/en1）。
+  - browser 模式不探测局域网 IP、不签发证书、不依赖 adb。
+
+可选环境变量：
+  ORCA_DECK_MODE           指定运行模式（adb | browser）
+  ORCA_DECK_USB_PORT       指定本机回环 HTTP 端口（默认 3722）
+  ORCA_DECK_LAN            手动指定局域网 IPv4（仅 adb 模式）
+  ORCA_DECK_DIR            自定义配置目录（默认 ~/.config/orca-deck）
+  ORCA_DECK_NODE_BIN       手动指定 node 可执行文件路径（需 Node.js >= 22）
+  ORCA_BIN                 手动指定 orca CLI 路径
+  ORCA_DECK_ADB_PATH       手动指定 adb 路径（兼容 ORCA_DECK_ADB_BIN）
+  ORCA_DECK_ADB_BIN        手动指定 adb 路径（ORCA_DECK_ADB_PATH 的兼容别名）
+  ORCA_DECK_LAUNCHD_LABEL  自定义 LaunchAgent label（默认 com.orca-deck）
+EOF
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -14,19 +44,30 @@ while [[ $# -gt 0 ]]; do
       dry_run=1
       shift
       ;;
+    --mode)
+      [[ $# -ge 2 ]] || { echo "--mode 缺少参数值（仅支持 adb 或 browser）" >&2; exit 1; }
+      mode_arg="$2"
+      shift 2
+      ;;
+    --mode=*)
+      mode_arg="${1#--mode=}"
+      shift
+      ;;
+    --port|--usb-port)
+      [[ $# -ge 2 ]] || { echo "$1 缺少端口值" >&2; exit 1; }
+      usb_port_arg="$2"
+      shift 2
+      ;;
+    --port=*)
+      usb_port_arg="${1#--port=}"
+      shift
+      ;;
+    --usb-port=*)
+      usb_port_arg="${1#--usb-port=}"
+      shift
+      ;;
     -h|--help)
-      cat <<'EOF'
-用法：bash scripts/install-launchd.sh [--dry-run] [Mac 局域网 IPv4]
-
-不传 IP 时自动探测当前 Mac 活跃局域网 IPv4（优先默认路由网卡与 en0/en1）。
-可选环境变量：
-  ORCA_DECK_LAN            手动指定局域网 IPv4
-  ORCA_DECK_NODE_BIN       手动指定 node 可执行文件路径（需 Node.js >= 22）
-  ORCA_BIN                 手动指定 orca CLI 路径
-  ORCA_DECK_ADB_PATH       手动指定 adb 路径（兼容 ORCA_DECK_ADB_BIN）
-  ORCA_DECK_ADB_BIN        手动指定 adb 路径（ORCA_DECK_ADB_PATH 的兼容别名）
-  ORCA_DECK_LAUNCHD_LABEL  自定义 LaunchAgent label（默认 com.orca-deck）
-EOF
+      usage
       exit 0
       ;;
     -*)
@@ -35,7 +76,7 @@ EOF
       ;;
     *)
       if [[ -n "$lan_arg" ]]; then
-        echo "用法：bash scripts/install-launchd.sh [--dry-run] [Mac 局域网 IPv4]" >&2
+        usage >&2
         exit 1
       fi
       lan_arg="$1"
@@ -46,18 +87,32 @@ done
 
 [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "非法 LaunchAgent label：$label" >&2; exit 1; }
 
+normalize_mode() {
+  local raw
+  raw="$(printf '%s' "$1" | /usr/bin/tr '[:upper:]' '[:lower:]' | /usr/bin/tr -d '[:space:]')"
+  case "$raw" in
+    adb|browser)
+      printf '%s\n' "$raw"
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 detect_lan_ip() {
   local iface ip
   iface="$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')" || true
   if [[ -n "${iface:-}" ]]; then
-    ip="$(/usr/sbin/ipconfig getifaddr "$iface" 2>/dev/null || true)"
+    ip="$(/sbin/ipconfig getifaddr "$iface" 2>/dev/null || true)"
     if [[ -n "$ip" && "$ip" != 127.* && "$ip" != 169.254.* ]]; then
       printf '%s\n' "$ip"
       return 0
     fi
   fi
   for iface in en0 en1 en2 en3 en4 en5 en6 en7 en8; do
-    ip="$(/usr/sbin/ipconfig getifaddr "$iface" 2>/dev/null || true)"
+    ip="$(/sbin/ipconfig getifaddr "$iface" 2>/dev/null || true)"
     if [[ -n "$ip" && "$ip" != 127.* && "$ip" != 169.254.* ]]; then
       printf '%s\n' "$ip"
       return 0
@@ -185,16 +240,6 @@ build_path() {
   printf '%s\n' "$result"
 }
 
-lan="${lan_arg:-${ORCA_DECK_LAN:-}}"
-if [[ -z "$lan" ]]; then
-  lan="$(detect_lan_ip || true)"
-fi
-[[ -n "$lan" ]] || { echo '未能自动探测当前 Mac 的局域网 IPv4，请手动传参：bash scripts/install-launchd.sh <Mac 局域网 IPv4>' >&2; exit 1; }
-/sbin/ifconfig | /usr/bin/awk '$1=="inet" && $2!="127.0.0.1"{print $2}' | /usr/bin/grep -Fxq "$lan" || {
-  echo "指定 IPv4 ($lan) 未配置在当前 Mac 上" >&2
-  exit 1
-}
-
 node_bin="$(resolve_node || true)"
 [[ -n "$node_bin" ]] || { echo '未找到 Node.js，请先安装 Node.js >= 22（推荐 24）或设置 ORCA_DECK_NODE_BIN' >&2; exit 1; }
 node_ver="$("$node_bin" -p 'process.versions.node')"
@@ -206,26 +251,138 @@ if (( node_major < 22 )); then
   exit 1
 fi
 
-orca_bin="$(resolve_orca || true)"
-adb_bin="$(resolve_adb || true)"
+read_persisted_mode() {
+  "$node_bin" -e '
+    const fs = require("node:fs");
+    const file = process.argv[1];
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (data && typeof data.mode === "string") {
+        const m = data.mode.trim().toLowerCase();
+        if (m === "adb" || m === "browser") process.stdout.write(m);
+      }
+    } catch {}
+  ' "${config_dir}/config.json" 2>/dev/null || true
+}
 
+persist_mode() {
+  local chosen="$1"
+  mkdir -p "$config_dir"
+  chmod 700 "$config_dir"
+  "$node_bin" -e '
+    const fs = require("node:fs");
+    const [file, mode] = process.argv.slice(1);
+    let existing = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) existing = parsed;
+    } catch (err) {
+      if (err && err.code !== "ENOENT") process.exit(1);
+    }
+    const next = { ...existing, mode, updatedAt: new Date().toISOString() };
+    const tmp = file + ".next";
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flush: true });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
+  ' "${config_dir}/config.json" "$chosen"
+}
+
+persisted_mode="$(read_persisted_mode)"
+mode=""
+if [[ -n "$mode_arg" ]]; then
+  mode="$(normalize_mode "$mode_arg" || true)"
+  [[ -n "$mode" ]] || { echo "无效模式：$mode_arg（仅支持 adb 或 browser）" >&2; exit 1; }
+elif [[ -n "${ORCA_DECK_MODE:-}" ]]; then
+  mode="$(normalize_mode "${ORCA_DECK_MODE}" || true)"
+  [[ -n "$mode" ]] || { echo "环境变量 ORCA_DECK_MODE 无效：${ORCA_DECK_MODE}（仅支持 adb 或 browser）" >&2; exit 1; }
+elif [[ -n "$lan_arg" ]]; then
+  mode="adb"
+elif [[ -t 0 && -t 1 ]]; then
+  default_mode="${persisted_mode:-adb}"
+  default_choice="1"
+  [[ "$default_mode" == "browser" ]] && default_choice="2"
+  echo "请选择 ORCA DECK 运行模式："
+  echo "  [1] ADB 平板副屏模式（USB adb reverse 自动保活 + 局域网 HTTPS，适合 Android 平板副屏）"
+  echo "  [2] 本机浏览器模式（纯本机 http://localhost:3722，免 ADB、免证书，直接在电脑浏览器/副屏窗口打开）"
+  while true; do
+    printf '请输入选项 [1/2]（默认 %s）：' "$default_choice"
+    if ! IFS= read -r choice; then
+      echo "" >&2
+      echo "已取消安装" >&2
+      exit 1
+    fi
+    choice="$(printf '%s' "$choice" | /usr/bin/tr '[:upper:]' '[:lower:]' | /usr/bin/tr -d '[:space:]')"
+    if [[ -z "$choice" ]]; then
+      mode="$default_mode"
+      break
+    elif [[ "$choice" == "1" || "$choice" == "adb" ]]; then
+      mode="adb"
+      break
+    elif [[ "$choice" == "2" || "$choice" == "browser" ]]; then
+      mode="browser"
+      break
+    else
+      echo "请输入 1（adb）或 2（browser）。"
+    fi
+  done
+else
+  mode="${persisted_mode:-adb}"
+fi
+
+usb_port="${usb_port_arg:-${ORCA_DECK_USB_PORT:-3722}}"
+if ! [[ "$usb_port" =~ ^[0-9]+$ ]] || (( usb_port < 1024 || usb_port > 65535 )); then
+  echo "本机 HTTP 端口无效：$usb_port（须为 1024-65535）" >&2
+  exit 1
+fi
+
+lan=""
+adb_bin=""
+if [[ "$mode" == "adb" ]]; then
+  lan="${lan_arg:-${ORCA_DECK_LAN:-}}"
+  if [[ -z "$lan" ]]; then
+    lan="$(detect_lan_ip || true)"
+  fi
+  [[ -n "$lan" ]] || { echo '未能自动探测当前 Mac 的局域网 IPv4，请手动传参：bash scripts/install-launchd.sh --mode adb <Mac 局域网 IPv4>' >&2; exit 1; }
+  /sbin/ifconfig | /usr/bin/awk '$1=="inet" && $2!="127.0.0.1"{print $2}' | /usr/bin/grep -Fxq "$lan" || {
+    echo "指定 IPv4 ($lan) 未配置在当前 Mac 上" >&2
+    exit 1
+  }
+  adb_bin="$(resolve_adb || true)"
+elif [[ -n "$lan_arg" ]]; then
+  echo "browser 模式仅监听 127.0.0.1:${usb_port}，不需要指定局域网 IPv4 参数：$lan_arg" >&2
+  exit 1
+fi
+
+orca_bin="$(resolve_orca || true)"
 node_dir="$(dirname "$node_bin")"
 orca_dir=""
 adb_dir=""
 [[ -n "$orca_bin" ]] && orca_dir="$(dirname "$orca_bin")"
 [[ -n "$adb_bin" ]] && adb_dir="$(dirname "$adb_bin")"
 
-launch_path="$(build_path \
-  "$orca_dir" \
-  /Applications/Orca.app/Contents/Resources/bin \
-  "$node_dir" \
-  "$adb_dir" \
-  "$HOME/.local/bin" \
-  "$HOME/Library/Android/sdk/platform-tools" \
-  /opt/homebrew/bin \
-  /usr/local/bin \
-  /usr/bin \
-  /bin)"
+if [[ "$mode" == "browser" ]]; then
+  launch_path="$(build_path \
+    "$orca_dir" \
+    /Applications/Orca.app/Contents/Resources/bin \
+    "$node_dir" \
+    "$HOME/.local/bin" \
+    /opt/homebrew/bin \
+    /usr/local/bin \
+    /usr/bin \
+    /bin)"
+else
+  launch_path="$(build_path \
+    "$orca_dir" \
+    /Applications/Orca.app/Contents/Resources/bin \
+    "$node_dir" \
+    "$adb_dir" \
+    "$HOME/.local/bin" \
+    "$HOME/Library/Android/sdk/platform-tools" \
+    /opt/homebrew/bin \
+    /usr/local/bin \
+    /usr/bin \
+    /bin)"
+fi
 
 target="$HOME/Library/LaunchAgents/${label}.plist"
 if (( dry_run == 0 )); then
@@ -243,7 +400,7 @@ if (( dry_run == 0 )); then
   [[ -f "$root/dist/index.html" ]] || { echo '请先运行 npm ci && npm run build' >&2; exit 1; }
 fi
 
-logs="$HOME/.config/orca-deck/logs"
+logs="${config_dir}/logs"
 if (( dry_run == 1 )); then
   tmp="$(mktemp "${TMPDIR:-/tmp}/.orca-deck-plist.XXXXXX")"
 else
@@ -269,14 +426,29 @@ prog_json="$("$node_bin" -e '
 /usr/bin/plutil -replace WorkingDirectory -string "$root" "$tmp"
 /usr/bin/plutil -replace EnvironmentVariables.HOME -string "$HOME" "$tmp"
 /usr/bin/plutil -replace EnvironmentVariables.PATH -string "$launch_path" "$tmp"
-/usr/bin/plutil -replace EnvironmentVariables.ORCA_DECK_LAN -string "$lan" "$tmp"
+/usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_MODE -string "$mode" "$tmp"
+
+if [[ "$mode" == "browser" ]]; then
+  /usr/bin/plutil -remove EnvironmentVariables.ORCA_DECK_LAN "$tmp"
+else
+  /usr/bin/plutil -replace EnvironmentVariables.ORCA_DECK_LAN -string "$lan" "$tmp"
+fi
+
+if [[ "$usb_port" != "3722" ]]; then
+  /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_USB_PORT -string "$usb_port" "$tmp"
+fi
+if [[ -n "${ORCA_DECK_DIR:-}" ]]; then
+  /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_DIR -string "$config_dir" "$tmp"
+fi
 if [[ -n "$orca_bin" && "$orca_bin" != "/Applications/Orca.app/Contents/Resources/bin/orca" ]]; then
   /usr/bin/plutil -insert EnvironmentVariables.ORCA_BIN -string "$orca_bin" "$tmp"
 fi
-if [[ -n "${ORCA_DECK_ADB_PATH:-}" && -n "$adb_bin" ]]; then
-  /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_ADB_PATH -string "$adb_bin" "$tmp"
-elif [[ -n "${ORCA_DECK_ADB_BIN:-}" && -n "$adb_bin" ]]; then
-  /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_ADB_BIN -string "$adb_bin" "$tmp"
+if [[ "$mode" == "adb" ]]; then
+  if [[ -n "${ORCA_DECK_ADB_PATH:-}" && -n "$adb_bin" ]]; then
+    /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_ADB_PATH -string "$adb_bin" "$tmp"
+  elif [[ -n "${ORCA_DECK_ADB_BIN:-}" && -n "$adb_bin" ]]; then
+    /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_ADB_BIN -string "$adb_bin" "$tmp"
+  fi
 fi
 /usr/bin/plutil -replace StandardOutPath -string "$logs/stdout.log" "$tmp"
 /usr/bin/plutil -replace StandardErrorPath -string "$logs/stderr.log" "$tmp"
@@ -284,21 +456,36 @@ fi
 
 echo "ORCA DECK LaunchAgent 配置："
 echo "  Label: $label (gui/${uid})"
-echo "  LAN:   $lan (https://${lan}:3721 / USB http://localhost:3722)"
-echo "  Node:  $node_bin (v${node_ver})"
-echo "  Orca:  ${orca_bin:-未检测到（请确认已安装 Orca App）}"
-echo "  ADB:   ${adb_bin:-未检测到（无线局域网模式免 adb）}"
+if [[ "$mode" == "browser" ]]; then
+  echo "  Mode:  browser（本机浏览器模式 · 免证书 · 免 ADB）"
+  echo "  URL:   http://localhost:${usb_port}"
+  echo "  Node:  $node_bin (v${node_ver})"
+  echo "  Orca:  ${orca_bin:-未检测到（请确认已安装 Orca App）}"
+else
+  echo "  Mode:  adb（ADB 平板副屏模式）"
+  echo "  LAN:   $lan (https://${lan}:3721 / USB http://localhost:${usb_port})"
+  echo "  Node:  $node_bin (v${node_ver})"
+  echo "  Orca:  ${orca_bin:-未检测到（请确认已安装 Orca App）}"
+  echo "  ADB:   ${adb_bin:-未检测到（无线局域网模式免 adb）}"
+fi
 
 if (( dry_run == 1 )); then
   cat "$tmp"
   exit 0
 fi
 
-"$root/scripts/certs.sh" "$lan"
+persist_mode "$mode"
+if [[ "$mode" == "adb" ]]; then
+  ORCA_DECK_DIR="$config_dir" "$root/scripts/certs.sh" "$lan"
+fi
 ln "$tmp" "$target"
 if ! /bin/launchctl bootstrap "gui/${uid}" "$target"; then
   rm -f "$target"
   exit 1
 fi
 /bin/launchctl print "gui/${uid}/${label}" | /usr/bin/grep -E 'state =|pid =|last exit code'
-echo "已启动常驻服务。下一步生成配对码：npm run manage -- pair"
+if [[ "$mode" == "browser" ]]; then
+  echo "已启动本机浏览器模式常驻服务。下一步一键打开：npm run open（或使用配对码：npm run manage -- pair）"
+else
+  echo "已启动常驻服务。下一步生成配对码：npm run manage -- pair"
+fi

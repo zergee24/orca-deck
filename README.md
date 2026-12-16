@@ -1,14 +1,28 @@
 # ORCA DECK
 
-> 面向 macOS + Android 横屏平板的 **Orca** 多智能体副屏中控台（`v0.2.0`）。  
+> 面向 macOS 的 **Orca** 多智能体副屏中控台（`v0.2.0`），支持 **ADB 平板副屏模式** 与 **本机浏览器模式** 双形态运行。  
 > **100% 本地运行 · 零云端上传 · 零硬编码密钥 · OLED 全黑低功耗设计**
 
-ORCA DECK 通过本机 Orca CLI、只读 SQLite 与本地增量日志遥测，将 Mac 上的多智能体工作态实时投影到桌面 Android 横屏平板，提供待拍板事项处理、Bot 会话灯墙、液态极光算力遥测、静默卡顿哨兵、实时工具微动作、模型额度监控与自动化任务倒计时，并支持一键唤屏切回 Mac 对应上下文。
+ORCA DECK 通过本机 Orca CLI、只读 SQLite 与本地增量日志遥测，将 Mac 上的多智能体工作态实时投影到桌面 Android 横屏平板或本机独立浏览器窗口，提供待拍板事项处理、Bot 会话灯墙、液态极光算力遥测、静默卡顿哨兵、实时工具微动作、模型额度监控与自动化任务倒计时，并支持一键唤屏切回 Mac 对应上下文。
+
+---
+
+## 两种运行模式
+
+| 模式 | 适用场景 | 监听地址与依赖 | 推荐打开方式 |
+| --- | --- | --- | --- |
+| **`adb`（默认）** | Android 横屏平板副屏（USB 直连或无线局域网） | 局域网 HTTPS `:3721`（自签证书）+ 本机 USB HTTP `127.0.0.1:3722` + `adb-keepalive` 自动保活 | `npm run manage -- pair` 生成配对码在平板打开 |
+| **`browser`** | 直接在当前 Mac 浏览器 / 外接显示器 / 独立无地址栏 App 窗口打开 | **纯本机回环** `127.0.0.1:3722`（默认），**免证书、免局域网监听、零 ADB 依赖** | `npm run open` 一键免密直开（自动消费一次性短时令牌） |
+
+模式优先级：`CLI 参数 (--mode)` > `环境变量 (ORCA_DECK_MODE)` > `配置文件 (~/.config/orca-deck/config.json)` > `默认 (adb)`。
 
 ---
 
 ## 核心特性（v0.2.0）
 
+- **ADB / 本机浏览器双模式自由切换**：
+  - 安装与配置阶段（`bash scripts/install-launchd.sh` 或 `npm run setup`）可选 `adb`（平板副屏）或 `browser`（纯本机浏览器），也可通过 `npm run manage -- mode [adb|browser]` 随时查看与切换；
+  - `browser` 模式仅监听本机回环地址，零证书、零 ADB 依赖，配合 `npm run open` 通过本机私钥管理套接字签发 60 秒一次性令牌一键免密直开独立 App 窗口。
 - **液态极光算力能量核（`tok/s`）与今日里程表**：
   - 零外部依赖、零网络请求的本地只读增量尾部采样器（`server/telemetry.ts`），按 `inode + size + byteOffset` 增量读取近 24 小时活跃的 Codex 与 Antigravity 会话日志；
   - 顶栏呼吸位采用纯 GPU `transform/opacity` 驱动的双层反向极光 + 等离子能量球（按吞吐率分 4 档热力光谱：`cool` / `steady` / `warm` / `hot`，支持 `prefers-reduced-motion` 自动静止）；
@@ -22,7 +36,7 @@ ORCA DECK 通过本机 Orca CLI、只读 SQLite 与本地增量日志遥测，�
 - **右栏实时微动作**：
   - 将运行中会话的 `toolName` 实时映射为自然中文微动作（终端执行、文件读写、代码修改、检索、子代理协调、工具调用与思考生成），多路并发自动汇总。
 - **待拍板事项转交与一键切回 Mac**：
-  - 支持在已配对平板上查看待拍板题目、单选/多选/自定义答复、发送前全文核对与防重投递；
+  - 支持查看待拍板题目、单选/多选/自定义答复、发送前全文核对与防重投递；
   - 一键唤屏并聚焦到 Mac 端对应的 Orca 聊天、工作树或终端窗口。
 - **OLED 长时间值守保护**：
   - 纯黑 L0 底盘、夜间/空闲自动微光模式（Ambient）、每 3 分钟 3px 零均值环形像素平移防烧屏、一键隐私遮罩与 Chrome Screen Wake Lock 屏幕常亮。
@@ -34,14 +48,15 @@ ORCA DECK 通过本机 Orca CLI、只读 SQLite 与本地增量日志遥测，�
 ORCA DECK 从架构层坚持 **本地优先、最小权限、零隐私外泄**：
 
 1. **100% 本地运行，零云端上传**：
-   - 服务端仅运行在你的 Mac 本机，只监听当前局域网 IPv4（HTTPS `3721`）与本机回环（USB `127.0.0.1:3722`），不连接任何第三方服务器，不收集或上传任何遥测与业务数据。
+   - 服务端仅运行在你的 Mac 本机：`browser` 模式只监听本机回环（`127.0.0.1:3722`），`adb` 模式只监听当前局域网 IPv4（HTTPS `3721`）与本机回环（USB `127.0.0.1:3722`）；不连接任何第三方服务器，不收集或上传任何遥测与业务数据。
 2. **零硬编码密钥，本机按需生成**：
    - 仓库内不含任何预设密码、API Key、Token、私钥或证书；
-   - TLS 私有根 CA 与服务端证书由 `scripts/certs.sh` 在用户本机按需签发（优先 `mkcert`，回退系统 `openssl`），全部运行状态与证书以 `0700` / `0600` 权限保存在 `~/.config/orca-deck/`。
+   - `adb` 模式所需 TLS 私有根 CA 与服务端证书由 `scripts/certs.sh` 在用户本机按需签发（优先 `mkcert`，回退系统 `openssl`）；`browser` 模式完全免签证书；全部运行状态、配置与证书以 `0700` / `0600` 权限保存在 `~/.config/orca-deck/`。
 3. **纵深认证与严格会话隔离**：
-   - **一次性配对码**：通过本机用户私有 Unix socket（`~/.config/orca-deck/admin.sock`，`0600`）运行 `npm run manage -- pair` 生成，5 分钟过期且仅可使用一次；
+   - **一次性直开令牌（`browser` 模式）**：`npm run open` 通过用户私有 Unix socket（`~/.config/orca-deck/admin.sock`，`0600`）签发 60 秒有效、仅限回环消费的单次令牌，访问后立即销毁并 `302` 重定向至干净首页 `/`，地址栏与历史记录不留令牌；
+   - **一次性配对码**：通过本机用户私有 Unix socket 运行 `npm run manage -- pair` 生成，5 分钟过期且仅可使用一次；
    - **强会话保护**：`HttpOnly` + `SameSite=Strict`（局域网附加 `Secure` 与 `__Host-` 前缀）设备 Cookie、每会话 HMAC CSRF 校验、严格 `Host` 与 `Origin` 同源白名单、请求限流与内容安全策略（CSP）；
-   - **即时撤销**：本机执行 `npm run manage -- revoke <设备ID>` 后立即销毁凭据并主动断开对应平板的 SSE 实时流。
+   - **即时撤销**：本机执行 `npm run manage -- revoke <DEVICE_ID>` 后立即销毁凭据并主动断开对应设备的 SSE 实时流。
 4. **隐私遮罩**：
    - 顶栏一键开启隐私遮罩，立即隐藏 Bot 名称、事项正文、会话标题与右栏详情，适合办公桌面常亮摆放。
 
@@ -52,9 +67,9 @@ ORCA DECK 从架构层坚持 **本地优先、最小权限、零隐私外泄**�
 - **Mac 主机**：macOS（已登录图形会话）
 - **Node.js**：`>= 22`（推荐 **Node 24**，使用内置 `node:sqlite` 只读同步侧边栏排序，并原生执行 TypeScript）
 - **Orca App**：已安装并在本机运行（默认 CLI 路径 `/Applications/Orca.app/Contents/Resources/bin/orca`，可通过 `ORCA_BIN` 覆盖）
-- **Android 平板**：Chrome 或 Chromium 内核浏览器（推荐 Chrome `>= 111`，完整支持 `color-mix()` 与 Wake Lock 屏幕常亮）
-  - **USB 直连模式（推荐）**：Mac 需安装 `adb`（例如 `brew install --cask android-platform-tools`）
-  - **无线局域网模式**：Mac 与平板处于同一局域网即可，**无需 `adb`**
+- **按模式附加要求**：
+  - **本机浏览器模式（`browser`）**：任意现代浏览器（安装 Chrome / Edge / Chromium 时支持独立无地址栏 App 窗口），**无需 `adb`、无需证书**
+  - **ADB 平板副屏模式（`adb`）**：Android 平板上的 Chrome 或 Chromium 内核浏览器（推荐 Chrome `>= 111`，完整支持 `color-mix()` 与 Wake Lock 屏幕常亮）；USB 直连需安装 `adb`（例如 `brew install --cask android-platform-tools`），无线局域网模式**无需 `adb`**
 
 ---
 
@@ -68,28 +83,66 @@ cd orca-deck
 npm ci && npm run build
 ```
 
-### 第 2 步：一键安装 launchd 常驻服务并签发本机证书
+### 第 2 步：选择运行模式并安装常驻服务（或前台配置）
+
+#### 方式 A：一键安装 launchd 登录自启常驻服务
 
 ```sh
 bash scripts/install-launchd.sh
 ```
 
-- 不传参数时自动探测当前 Mac 活跃局域网 IPv4（优先默认路由网卡与 `en0`/`en1`）、自动定位 `node` / `orca` / `adb` 路径，并按当前 `$HOME` 渲染 `~/Library/LaunchAgents/com.orca-deck.plist` 启动登录自启常驻服务。
-- 如需手动指定局域网 IP（以下以 RFC 5737 示例地址 `192.0.2.10` 为例，请替换为你的实际 `<MAC_LAN_IP>`）：
+- 交互终端会自动弹出双模式选择菜单（`adb` / `browser`）；
+- 也支持通过参数或环境变量非交互指定模式（以下局域网 IP 示例采用 RFC 5737 保留地址 `192.0.2.10`，请替换为你的实际 `<MAC_LAN_IP>`）：
 
 ```sh
-bash scripts/install-launchd.sh 192.0.2.10
+# 安装为本机浏览器模式（纯本机 http://localhost:3722，免证书、免 ADB）
+bash scripts/install-launchd.sh --mode browser
+
+# 安装为 ADB 平板副屏模式（自动探测局域网 IP、签发本地证书并启用 adb-keepalive）
+bash scripts/install-launchd.sh --mode adb
+
+# 手动指定局域网 IP：
+bash scripts/install-launchd.sh --mode adb 192.0.2.10
+
+# 仅预览生成的 plist 而不写入系统：
+bash scripts/install-launchd.sh --mode browser --dry-run
 ```
 
-- 如需仅预览生成的 plist 而不写入系统，可执行 `bash scripts/install-launchd.sh --dry-run`。
-- 若不想注册常驻服务，也可前台直接运行：
+#### 方式 B：仅配置默认模式并前台运行（不安装 LaunchAgent）
 
 ```sh
+npm run setup                    # 交互选择 adb / browser 并写入 ~/.config/orca-deck/config.json（0600）
+# 或非交互指定：
+npm run setup -- --mode browser
+
+# 若选择 browser 模式，直接前台启动：
+npm start
+
+# 若选择 adb 模式，先签发本地证书再前台启动：
 bash scripts/certs.sh <MAC_LAN_IP>
 ORCA_DECK_LAN=<MAC_LAN_IP> npm start
 ```
 
-### 第 3 步：生成配对码并在平板连接
+> 也可随时临时指定模式或端口启动前台进程，例如：
+> `ORCA_DECK_MODE=browser ORCA_DECK_USB_PORT=3732 npm start` 或 `npm start -- --mode browser --port 3732`。
+
+### 第 3 步：打开 ORCA DECK
+
+#### 本机浏览器模式（`browser`）
+
+```sh
+npm run open
+```
+
+- 自动通过本机私有管理套接字（`~/.config/orca-deck/admin.sock`，`0600`）签发 60 秒有效、仅限回环消费的单次直开令牌；
+- 浏览器访问后后端立即消费令牌，返回 `302` 重定向至干净首页 `/` 并种下 `HttpOnly + SameSite=Strict` 会话 Cookie（地址栏与历史记录均不留令牌）；
+- 检测到 Chrome / Edge / Chromium 时默认以独立无地址栏 App 窗口打开，也支持以下选项：
+  - `npm run open -- --app`：显式要求独立应用窗口
+  - `npm run open -- --no-app`：使用 macOS 系统默认浏览器打开
+  - `npm run open -- --print-only`：仅打印一次性直开链接而不拉起浏览器
+- 若手动访问 `http://localhost:3722/`，原有的 `npm run manage -- pair` 一次性配对码流程依然完整可用。
+
+#### ADB 平板副屏模式（`adb`）
 
 ```sh
 npm run manage -- pair
@@ -101,6 +154,18 @@ npm run manage -- pair
 - **无线局域网 HTTPS**：将本机 `~/.config/orca-deck/certs/ca.crt` 传到平板并在系统设置中安装为受信任 CA 证书（建议核对脚本输出的 SHA-256 指纹），再用 Chrome 打开 `https://<MAC_LAN_IP>:3721/` 配对。
 
 > 若 Mac 更换了局域网 IP，只需重新执行 `bash scripts/certs.sh <新MAC_LAN_IP>` 并重启常驻服务即可。
+
+---
+
+## 查看与切换运行模式
+
+```sh
+npm run manage -- mode           # 查看当前生效模式、持久化配置与运行中服务状态
+npm run manage -- mode browser   # 将默认模式持久化切换为 browser（0600）
+npm run manage -- mode adb       # 将默认模式持久化切换为 adb（0600）
+```
+
+切换后按提示重启服务即可生效（若使用 LaunchAgent 且 plist 中固定了 `ORCA_DECK_MODE`，请先卸载旧 plist 再执行对应 `--mode` 的 `bash scripts/install-launchd.sh`）。
 
 ---
 
@@ -118,15 +183,15 @@ ORCA DECK 严格遵循 4/8px 空间网格与同心圆角体系，针对三类常
 
 ---
 
-## USB `adb` 自动保活说明
+## USB `adb` 自动保活说明（仅 `adb` 模式启用）
 
-服务启动后内置 `AdbKeepalive` 后台巡检（每 10 秒）：
+`browser` 模式完全跳过 `adb` 探测与保活。在 `adb` 模式下，服务内置 `AdbKeepalive` 后台巡检（每 10 秒）：
 
 - **复用已有 `adb` server**：当本机已有 1 个或多个活跃 `adb` server（如 `5480` / `5037` 等端口）时严格保持只读探活与复用，**绝不另起竞争性守护进程、绝不 `kill-server`**，避免与 Android Studio 或其他调试工具冲突；
 - **无活跃 `adb` 时安全自动拉起兜底**：仅当确认本机完全没有运行/监听中的 `adb` server 时（二次确认 + 并发锁 + 失败指数退避），自动拉起单一 `adb` 守护进程并恢复 `reverse`；端口优先顺序：`ORCA_DECK_ADB_PORT` → 本进程已记忆的外部 `adb` 端口 → 默认 `5037`；
 - **仅转发已授权实体设备**：自动跳过 `emulator-*`、离线及未授权设备，自动建立并恢复 `adb reverse tcp:3722 tcp:3722`；
 - **静默降级与稳健探测**：支持 `ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 及常见跨机安装路径；未安装 `adb` 时静默跳过，且不会把非 `ENOENT` 临时探测错误或外置卷瞬时离线误报为未安装；
-- 可选环境变量：`ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`。
+- 可选环境变量：`ORCA_DECK_MODE`、`ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`。
 - 手动单次建立或移除 USB 端口转发：
 
 ```sh
@@ -154,10 +219,14 @@ launchctl kickstart -k "gui/$(id -u)/com.orca-deck"
 launchctl bootout "gui/$(id -u)/com.orca-deck" 2>/dev/null || true
 rm -f ~/Library/LaunchAgents/com.orca-deck.plist
 
-# 本机设备配对与撤销（通过 ~/.config/orca-deck/admin.sock）
-npm run manage -- pair
-npm run manage -- list
-npm run manage -- revoke <DEVICE_ID>
+# 本机管理命令（通过 ~/.config/orca-deck/admin.sock）
+npm run open                         # 本机浏览器一键直开（等同 npm run manage -- open / bash scripts/open-browser.sh）
+npm run setup                        # 交互/非交互选择并持久化默认运行模式
+npm run manage -- mode [adb|browser] # 查看或切换默认运行模式
+npm run manage -- status             # 查看当前运行中服务的模式、端口与 PID
+npm run manage -- pair               # 生成新的一次性配对码（使旧码立即失效）
+npm run manage -- list               # 查看已配对设备与设备 ID
+npm run manage -- revoke <DEVICE_ID> # 撤销指定设备并立即断开其 SSE 连接
 ```
 
 ---

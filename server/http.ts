@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage as Req, ServerResponse as Res } from 'node:http'
 import { join } from 'node:path'
-import type { Decision } from '../shared/types.ts'
+import type { Decision, DeckMode } from '../shared/types.ts'
 import { Access, equal, token } from './access.ts'
 import { Deck, HttpError } from './deck.ts'
 
@@ -19,6 +19,19 @@ function cookieValue(req: Req, name: string) {
 }
 function cookie(name: string, value: string, secure: boolean, seconds?: number) {
   return `${name}=${value}; Path=/; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}${seconds === undefined ? '' : '; Max-Age=' + seconds}`
+}
+function isLoopbackAddress(address?: string) {
+  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
+}
+function allowedEntryHosts(entry: Entry): { hosts: Set<string>; protocol: string } {
+  const parsed = new URL(entry.origin)
+  const hosts = new Set<string>([parsed.host])
+  if (entry.channel === 'usb' && parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+    const suffix = parsed.port ? ':' + parsed.port : ''
+    hosts.add('localhost' + suffix)
+    hosts.add('127.0.0.1' + suffix)
+  }
+  return { hosts, protocol: parsed.protocol }
 }
 
 async function body(req: Req) {
@@ -55,10 +68,15 @@ export class Web {
   private deck: Deck
   private access: Access
   private dist: string
-  private ca: string
+  private ca?: string
+  readonly mode: DeckMode
 
-  constructor(deck: Deck, access: Access, dist: string, ca: string) {
-    this.deck = deck; this.access = access; this.dist = dist; this.ca = ca
+  constructor(deck: Deck, access: Access, dist: string, ca?: string, mode: DeckMode = 'adb') {
+    this.deck = deck; this.access = access; this.dist = dist; this.ca = ca; this.mode = mode
+  }
+
+  private snapshotPayload() {
+    return { ...this.deck.snapshot, mode: this.mode }
   }
 
   private send(stream: Stream, event: string, data: string) {
@@ -77,7 +95,7 @@ export class Web {
   }
 
   broadcast() {
-    const payload = JSON.stringify(this.deck.snapshot)
+    const payload = JSON.stringify(this.snapshotPayload())
     for (const stream of this.streams) this.send(stream, 'snapshot', payload)
   }
 
@@ -96,9 +114,12 @@ export class Web {
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('Permissions-Policy', 'screen-wake-lock=(self), camera=(), microphone=(), geolocation=()')
     try {
-      const allowedHost = new URL(entry.origin).host
-      if (req.headers.host !== allowedHost || req.headers['sec-fetch-site'] === 'cross-site'
-        || (req.headers.origin !== undefined && req.headers.origin !== entry.origin)) throw new HttpError(403, '入口或来源不匹配')
+      const { hosts: allowedHosts, protocol } = allowedEntryHosts(entry)
+      const hostHeader = req.headers.host
+      if (!hostHeader || !allowedHosts.has(hostHeader)) throw new HttpError(403, '入口或来源不匹配')
+      const requestOrigin = `${protocol}//${hostHeader}`
+      if (req.headers['sec-fetch-site'] === 'cross-site'
+        || (req.headers.origin !== undefined && req.headers.origin !== requestOrigin)) throw new HttpError(403, '入口或来源不匹配')
       const path = req.url
       if (!path) throw new HttpError(404, '未找到')
       if (req.method !== 'GET' && req.method !== 'POST') throw new HttpError(405, '不支持此方法')
@@ -112,14 +133,14 @@ export class Web {
       const valid = () => !!getDevice()
       const ip = req.socket.remoteAddress ?? entry.channel
       if (req.method === 'POST') {
-        if (req.headers.origin !== entry.origin) throw new HttpError(403, '写入需要严格同源')
+        if (req.headers.origin !== requestOrigin) throw new HttpError(403, '写入需要严格同源')
         const pairing = path === '/api/pair'
         if (!this.access.allow('post:' + ip, 55, 60_000) ||
             !this.access.allow(pairing ? 'pair-global' : 'write:' + (device?.id ?? ip), pairing ? 12 : 24, 60_000)) {
           throw new HttpError(429, '操作过于频繁')
         }
         const key = pairing ? nonce : credential
-        if (!/^[\w-]{43}$/.test(key) || !equal(req.headers['x-csrf-token'], this.access.csrf(key, entry.origin))) {
+        if (!/^[\w-]{43}$/.test(key) || !equal(req.headers['x-csrf-token'], this.access.csrf(key, requestOrigin))) {
           throw new HttpError(403, '会话校验失败，请重新载入')
         }
         if (pairing) {
@@ -129,7 +150,7 @@ export class Web {
           const issued = this.access.pair(input.code, input.label, entry.channel)
           if (!issued) throw new HttpError(403, '配对码无效或已过期')
           res.setHeader('Set-Cookie', [cookie(deviceName, issued, secure, 365 * 86400), cookie(nonceName, '', secure, 0)])
-          return json(res, 200, { paired: true, csrf: this.access.csrf(issued, entry.origin) })
+          return json(res, 200, { paired: true, csrf: this.access.csrf(issued, requestOrigin), mode: this.mode })
         }
         if (!device) throw new HttpError(401, '需要有效设备配对')
         const input = await body(req)
@@ -143,20 +164,20 @@ export class Web {
           if (!Number.isSafeInteger(input.version) || typeof input.lastEventId !== 'string' ||
             typeof input.questionEvent !== 'string' || !Array.isArray(input.answers)) throw new HttpError(422, '缺少题目版本')
           const result = await this.deck.decide(Number(decide[1]), input as Decision, valid)
-          if ('conflict' in result) return json(res, 409, { error: '原题已有变化，请重新确认', ...result, snapshot: this.deck.snapshot })
+          if ('conflict' in result) return json(res, 409, { error: '原题已有变化，请重新确认', ...result, snapshot: this.snapshotPayload() })
           return json(res, 200, result)
         }
         throw new HttpError(404, '未找到')
       }
       if (path === '/api/bootstrap') {
-        if (device) return json(res, 200, { paired: true, csrf: this.access.csrf(credential, entry.origin) })
+        if (device) return json(res, 200, { paired: true, csrf: this.access.csrf(credential, requestOrigin), mode: this.mode })
         const issued = /^[\w-]{43}$/.test(nonce) ? nonce : token()
         res.setHeader('Set-Cookie', cookie(nonceName, issued, secure, 600))
-        return json(res, 200, { paired: false, csrf: this.access.csrf(issued, entry.origin) })
+        return json(res, 200, { paired: false, csrf: this.access.csrf(issued, requestOrigin), mode: this.mode })
       }
       if (path.startsWith('/api/')) {
         if (!device) throw new HttpError(401, '需要有效设备配对')
-        if (path === '/api/snapshot' || path === '/api/state') return json(res, 200, this.deck.snapshot)
+        if (path === '/api/snapshot' || path === '/api/state') return json(res, 200, this.snapshotPayload())
         if (path === '/api/events') {
           if (this.streams.size >= 24 || [...this.streams].filter(stream => stream.id === device.id).length >= 5) throw new HttpError(429, '连接数过多')
           res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'X-Accel-Buffering': 'no' })
@@ -165,7 +186,7 @@ export class Web {
           res.on('close', () => this.remove(stream))
           res.write('retry: 3000\n\n')
           this.deck.clients(true)
-          this.send(stream, 'snapshot', JSON.stringify(this.deck.snapshot))
+          this.send(stream, 'snapshot', JSON.stringify(this.snapshotPayload()))
           return
         }
         const avatar = /^\/api\/bots\/([A-Za-z0-9_-]{1,128})\/avatar(?:\?v=[A-Za-z0-9_-]{1,32})?$/.exec(path)
@@ -196,8 +217,30 @@ export class Web {
         }
         throw new HttpError(404, '未找到')
       }
+      if (path.startsWith('/?')) {
+        const query = new URLSearchParams(path.slice(2))
+        const pairToken = query.get('pair')
+        if (pairToken === null || [...query.keys()].some(key => key !== 'pair')) {
+          throw new HttpError(404, '未找到')
+        }
+        if (entry.channel !== 'usb' || !isLoopbackAddress(req.socket.remoteAddress)) {
+          throw new HttpError(403, '仅允许本机回环地址使用一次性直开链接')
+        }
+        if (!this.access.allow('launch:' + ip, 24, 60_000)) {
+          throw new HttpError(429, '操作过于频繁')
+        }
+        const consumed = this.access.consumeLaunchToken(pairToken, entry.channel, Boolean(device))
+        if (!consumed.ok) {
+          throw new HttpError(401, '一次性直开链接无效或已过期，请重新运行 npm run open')
+        }
+        if (consumed.cookie) {
+          res.setHeader('Set-Cookie', [cookie(deviceName, consumed.cookie, secure, 365 * 86400), cookie(nonceName, '', secure, 0)])
+        }
+        res.writeHead(302, { Location: '/' }).end()
+        return
+      }
       if (path === '/ca.crt') {
-        if (!secure) throw new HttpError(404, '此入口无需根证书')
+        if (!secure || !this.ca) throw new HttpError(404, '此入口无需根证书')
         const data = await staticFile(this.ca)
         res.writeHead(200, { 'Content-Type': types.crt, 'Content-Disposition': 'attachment; filename=orca-deck-ca.crt' }).end(data)
         return
@@ -208,7 +251,7 @@ export class Web {
       res.writeHead(200, { 'Content-Type': types[file.split('.').at(-1) ?? ''] }).end(data)
     } catch (error) {
       if (res.destroyed || res.headersSent) return res.destroy()
-      if (error instanceof HttpError) return json(res, error.status, { error: error.message, ...(error.status === 409 ? { snapshot: this.deck.snapshot } : {}) })
+      if (error instanceof HttpError) return json(res, error.status, { error: error.message, ...(error.status === 409 ? { snapshot: this.snapshotPayload() } : {}) })
       json(res, 502, { error: 'Mac 或 Orca 请求失败，请在 Mac 核对' })
     }
   }

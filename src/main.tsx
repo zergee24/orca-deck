@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { makeBody } from '../shared/decision.ts'
-import { compareSessions, deliveryText, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, type Bot, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window } from '../shared/types.ts'
+import { compareSessions, deliveryText, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, type Bot, type DeckMode, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window } from '../shared/types.ts'
 import {
   ACKED_ERRORS_KEY, acknowledgeBotError, answers, automationProgress, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
@@ -14,7 +14,7 @@ import {
 import { armClickGuard, classifySwipeAxis, consumeSuppressedClick, createClickGuard, dampedDragOffset, isEdgeGesture, resetClickGuard, resolveSwipe, type SwipeAxis } from './swipe.ts'
 import './style.css'
 
-type Access = { paired: boolean; csrf: string }
+type Access = { paired: boolean; csrf: string; mode?: DeckMode }
 type Selection = { type: 'item'; number: number } | { type: 'bot'; id: string } | { type: 'quota' | 'auto' | 'standalone' | 'needs' | 'telemetry' }
 class ApiError extends Error {
   status: number; data: any
@@ -115,18 +115,22 @@ function useWake(enabled: boolean) {
 }
 
 function Pair({ access, onPair }: { access: Access; onPair: (access: Access) => void }) {
+  const mode: DeckMode = access.mode ?? 'adb'
+  const isBrowser = mode === 'browser'
   const [code, setCode] = useState(() => {
     const fragment = new URLSearchParams(location.hash.slice(1)).get('pair') ?? ''
     if (location.hash) history.replaceState(null, '', location.pathname)
     return fragment
   })
-  const [label, setLabel] = useState('Y900')
+  const [label, setLabel] = useState(isBrowser ? '本机浏览器' : 'Y900')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  return <main className="pair">
+  return <main className="pair" data-mode={mode}>
     <div className="brand"><i className="led ok" /> ORCA DECK</div>
-    <h1>配对此设备</h1>
-    <p>在 Mac 的 Deck 终端运行 <code>npm run manage -- pair</code>，输入五分钟内有效的一次性代码。</p>
+    <h1>{isBrowser ? '配对本机浏览器' : '配对此设备'}</h1>
+    {isBrowser
+      ? <p>推荐在本机终端运行 <code>npm run open</code> 一键免密直开；也可运行 <code>npm run manage -- pair</code>，输入五分钟内有效的一次性配对码。</p>
+      : <p>在 Mac 的 Deck 终端运行 <code>npm run manage -- pair</code>，输入五分钟内有效的一次性代码。</p>}
     <form onSubmit={async event => {
       event.preventDefault()
       if (busy) return
@@ -140,11 +144,18 @@ function Pair({ access, onPair }: { access: Access; onPair: (access: Access) => 
       <button className="btn-secondary pair-submit" disabled={busy || !/^[\dA-F]{12}$/.test(code)}>{busy ? '正在配对' : '配对'}</button>
       {error && <p role="alert">{error}</p>}
     </form>
-    <details><summary>Y900 安装与连接</summary>
-      <p>局域网先从 Mac 取得并核对根证书指纹，在 Android 设置搜索「安装 CA 证书」，选取证书后用 Chrome 重开 HTTPS 地址。</p>
-      {location.protocol === 'https:' && <a className="touch" href="/ca.crt" download>下载 Deck 根证书</a>}
-      <p>USB 连接使用 Mac 的 adb reverse，再于 Chrome 打开 <code>http://localhost:3722</code>。配对后可从 Chrome 菜单安装到主屏幕。</p>
-    </details>
+    {isBrowser ? (
+      <details><summary>本机浏览器模式说明</summary>
+        <p>当前服务仅监听本机回环地址 <code>{location.origin}</code>，无需自签证书，也不依赖 USB / ADB。</p>
+        <p>运行 <code>npm run open</code> 会生成单次有效的临时直开链接并自动跳转至干净主页；也可通过浏览器菜单「安装为应用」作为独立副屏窗口使用。</p>
+      </details>
+    ) : (
+      <details><summary>Y900 安装与连接</summary>
+        <p>局域网先从 Mac 取得并核对根证书指纹，在 Android 设置搜索「安装 CA 证书」，选取证书后用 Chrome 重开 HTTPS 地址。</p>
+        {location.protocol === 'https:' && <a className="touch" href="/ca.crt" download>下载 Deck 根证书</a>}
+        <p>USB 连接使用 Mac 的 adb reverse，再于 Chrome 打开 <code>http://localhost:3722</code>。配对后可从 Chrome 菜单安装到主屏幕。</p>
+      </details>
+    )}
   </main>
 }
 
@@ -566,7 +577,9 @@ function App() {
       needs: 'Mac · 值守'
     }[selected.type])
 
+  const mode: DeckMode = snapshot?.mode ?? access.mode ?? 'adb'
   return <main className={`deck ${privacy ? 'private' : ''} ${offline ? 'offline' : ''} ${ambient ? 'ambient' : ''}`}
+    data-mode={mode}
     onPointerDown={() => { activity.current = Date.now() }} onKeyDown={() => { activity.current = Date.now() }}
     onInput={() => { activity.current = Date.now() }}
     data-pixel-shift={`${x},${y}`}
@@ -1471,7 +1484,7 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
             : <p className="muted empty-hint">正在读取原题</p>
           : <>
             {shown.context && <div className="surface-block original sensitive">{shown.context}</div>}
-            {!shown.answerable && <p className="muted empty-hint">平板无法确认题目结构，请在 Mac 回答。</p>}
+            {!shown.answerable && <p className="muted empty-hint">{snapshot?.mode === 'browser' ? '当前视图无法确认题目结构，请切到 Orca 主窗口回答。' : '平板无法确认题目结构，请在 Mac 回答。'}</p>}
             {(shown.asks.length ? shown.asks : [{ text: shown.question, options: [], multi: false }]).map((ask, index) => {
               const draft = drafts[index] ?? emptyDraft
               const hasCustom = draft.custom && draft.text.trim().length > 0

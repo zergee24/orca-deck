@@ -3,8 +3,16 @@ import { join } from 'node:path'
 import { readJson, saveJson } from './files.ts'
 
 type Device = { id: string; label: string; hash: string; channel: string; at: number }
+type LaunchEntry = { hash: string; label: string; until: number }
+export const LAUNCH_TOKEN_TTL_MS = 60_000
+const MAX_LAUNCH_TOKENS = 8
 export const token = () => randomBytes(32).toString('base64url')
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+function sanitizeLabel(label: unknown, fallback: string) {
+  return typeof label === 'string' && label.trim()
+    ? label.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/g, '').trim().slice(0, 48)
+    : fallback
+}
 export function equal(a: unknown, b: string) {
   if (typeof a !== 'string') return false
   const first = Buffer.from(a), second = Buffer.from(b)
@@ -16,11 +24,17 @@ export class Access {
   private devices: Device[]
   private file: string
   private code?: { value: string; until: number }
+  private launches: LaunchEntry[] = []
   private limits = new Map<string, { start: number; count: number }>()
 
   constructor(dir: string) {
     this.file = join(dir, 'devices.json')
     this.devices = readJson(this.file, [])
+  }
+
+  private pruneLaunches(now: number) {
+    if (this.launches.length === 0) return
+    this.launches = this.launches.filter(entry => entry.until > now)
   }
 
   csrf(cookie: string, origin: string) {
@@ -46,13 +60,49 @@ export class Access {
     const cookie = token()
     const device = {
       id: randomUUID(), hash: hash(cookie), channel, at: Date.now(),
-      label: typeof label === 'string' && label.trim() ? label.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/g, '').trim().slice(0, 48) : 'ORCA DECK'
+      label: sanitizeLabel(label, 'ORCA DECK')
     }
     const next = [...this.devices, device]
     saveJson(this.file, next)
     this.devices = next
     this.code = undefined
     return cookie
+  }
+
+  launchToken(label?: unknown, ttlMs = LAUNCH_TOKEN_TTL_MS, now = Date.now()) {
+    this.pruneLaunches(now)
+    const boundedTtl = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.min(ttlMs, 300_000) : LAUNCH_TOKEN_TTL_MS
+    const value = token()
+    const until = now + boundedTtl
+    if (this.launches.length >= MAX_LAUNCH_TOKENS) this.launches.shift()
+    this.launches.push({ hash: hash(value), label: sanitizeLabel(label, '本机浏览器'), until })
+    return { token: value, expiresAt: until }
+  }
+
+  consumeLaunchToken(raw: unknown, channel: string, reuseExisting = false, now = Date.now()): { ok: boolean; cookie?: string } {
+    this.pruneLaunches(now)
+    if (typeof raw !== 'string' || !/^[\w-]{43}$/.test(raw)) return { ok: false }
+    const digest = hash(raw)
+    let matchedIndex = -1
+    for (let i = 0; i < this.launches.length; i++) {
+      if (equal(this.launches[i].hash, digest)) matchedIndex = i
+    }
+    if (matchedIndex === -1) return { ok: false }
+    const [matched] = this.launches.splice(matchedIndex, 1)
+    if (matched.until <= now) return { ok: false }
+    if (reuseExisting) return { ok: true }
+    const cookie = token()
+    const device: Device = {
+      id: randomUUID(),
+      hash: hash(cookie),
+      channel,
+      at: now,
+      label: matched.label
+    }
+    const next = [...this.devices, device]
+    saveJson(this.file, next)
+    this.devices = next
+    return { ok: true, cookie }
   }
 
   list() { return this.devices.map(({ id, label, channel, at }) => ({ id, label, channel, at })) }

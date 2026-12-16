@@ -1,3 +1,4 @@
+export type DeckMode = 'adb' | 'browser'
 export type Light = 'needs' | 'error' | 'unread' | 'running' | 'waiting' | 'idle' | 'unknown'
 export const STALL_THRESHOLD_MS = 6 * 60_000
 export type Session = {
@@ -81,6 +82,7 @@ export type Snapshot = {
   bots: Bot[]; standalone: Session[]; items: Item[]; automations: Automation[]; quota: Quota[];
   deliveries: Delivery[]; sources: Record<Source, Freshness>; idle: boolean;
   telemetry?: Telemetry;
+  mode?: DeckMode;
 }
 export const stateText: Record<Light, string> = {
   needs: '待拍板', error: '故障', unread: '有更新', running: '运行中', waiting: '等待外部', idle: '空闲', unknown: '状态待核'
