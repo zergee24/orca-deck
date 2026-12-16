@@ -2421,8 +2421,8 @@ small { font-size: 13px; }
 .telemetry-channels {
   display: flex;
   align-items: stretch;
-  gap: 12px;
-  padding: 10px 12px;
+  gap: 10px;
+  padding: 10px 10px;
   border-radius: var(--r-sub);
   border: 1px solid var(--hairline);
   background: rgba(255, 255, 255, .02);
@@ -2434,19 +2434,23 @@ small { font-size: 13px; }
   gap: 4px;
 }
 .channel-cell b {
-  font-size: 18px;
+  font-size: 16.5px;
   line-height: 1.15;
   color: var(--text-1);
+  white-space: nowrap;
 }
 .channel-cell b small {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--text-3);
 }
 .channel-sub {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .channel-sep {
   width: 1px;
@@ -2481,7 +2485,7 @@ small { font-size: 13px; }
 }
 .odo-row {
   display: grid;
-  grid-template-columns: 56px repeat(3, minmax(0, 1fr));
+  grid-template-columns: 58px repeat(3, minmax(0, 1fr));
   align-items: baseline;
   gap: 6px;
   font-size: 12.5px;
@@ -2491,6 +2495,54 @@ small { font-size: 13px; }
   font: 700 11px/1 var(--mono);
   letter-spacing: .06em;
   color: var(--text-3);
+}
+.telemetry-empty-hint {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--hairline);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+.motion-pref-bar {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: var(--r-nested);
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, .024);
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.motion-pref-bar:hover {
+  border-color: var(--hairline-strong);
+  background: rgba(255, 255, 255, .04);
+}
+.motion-pref-bar.forced {
+  border-color: rgba(94, 234, 212, .34);
+  background: rgba(20, 184, 166, .08);
+}
+.motion-pref-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-2);
+}
+.motion-pref-action {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: var(--sky);
+  white-space: nowrap;
+}
+.motion-pref-bar.forced .motion-pref-action {
+  color: #5eead4;
 }
 
 .mini-bars {
@@ -3315,112 +3367,112 @@ textarea { min-height: 74px; resize: vertical; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .arrival,
-  .needs-panel.sweep::after,
-  .kpi-capsule.clear-settle,
-  .kpi.active::before,
-  .speed-capsule.animated::before,
-  .speed-capsule.animated::after,
-  .speed-capsule.animated .speed-aurora-b,
-  .speed-capsule.animated .speed-orb .orb-core,
-  .speed-capsule.animated .speed-orb .orb-swirl,
-  .speed-capsule.animated .speed-orb .orb-flare,
-  .telemetry-hero-panel.animated::before,
-  .telemetry-hero-panel.animated::after,
-  .telemetry-hero-panel.animated .speed-aurora-b,
-  .telemetry-hero-panel.animated .speed-orb .orb-core,
-  .telemetry-hero-panel.animated .speed-orb .orb-swirl,
-  .telemetry-hero-panel.animated .speed-orb .orb-flare,
-  .inspector-view,
-  .bot-grid.enter-next,
-  .bot-grid.enter-prev,
-  .bot-tile.running::before,
-  .bot-tile.running::after,
-  .bot-tile.running .bot-avatar.running::after,
-  .bot-tile.running .tile-state .led::after,
-  .bot-tile.error::before,
-  .bot-tile.error::after,
-  .bot-tile.error .bot-avatar.error::after,
-  .bot-tile.error .tile-state .led::after,
-  .bot-tile.needs::before,
-  .bot-tile.needs::after,
-  .bot-tile.needs .bot-avatar.needs::after,
-  .bot-tile.needs .tile-state .led::after,
-  .bot-tile.waiting::before,
-  .bot-tile.waiting .bot-avatar.waiting::after,
-  .bot-tile.waiting .tile-state .led::after,
-  .bot-tile.unread::before,
-  .bot-tile.unread::after,
-  .bot-tile.unread .tile-state .led::after {
+  :root:not([data-motion="force"]) .arrival,
+  :root:not([data-motion="force"]) .needs-panel.sweep::after,
+  :root:not([data-motion="force"]) .kpi-capsule.clear-settle,
+  :root:not([data-motion="force"]) .kpi.active::before,
+  :root:not([data-motion="force"]) .speed-capsule.animated::before,
+  :root:not([data-motion="force"]) .speed-capsule.animated::after,
+  :root:not([data-motion="force"]) .speed-capsule.animated .speed-aurora-b,
+  :root:not([data-motion="force"]) .speed-capsule.animated .speed-orb .orb-core,
+  :root:not([data-motion="force"]) .speed-capsule.animated .speed-orb .orb-swirl,
+  :root:not([data-motion="force"]) .speed-capsule.animated .speed-orb .orb-flare,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated::before,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated::after,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated .speed-aurora-b,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated .speed-orb .orb-core,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated .speed-orb .orb-swirl,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated .speed-orb .orb-flare,
+  :root:not([data-motion="force"]) .inspector-view,
+  :root:not([data-motion="force"]) .bot-grid.enter-next,
+  :root:not([data-motion="force"]) .bot-grid.enter-prev,
+  :root:not([data-motion="force"]) .bot-tile.running::before,
+  :root:not([data-motion="force"]) .bot-tile.running::after,
+  :root:not([data-motion="force"]) .bot-tile.running .bot-avatar.running::after,
+  :root:not([data-motion="force"]) .bot-tile.running .tile-state .led::after,
+  :root:not([data-motion="force"]) .bot-tile.error::before,
+  :root:not([data-motion="force"]) .bot-tile.error::after,
+  :root:not([data-motion="force"]) .bot-tile.error .bot-avatar.error::after,
+  :root:not([data-motion="force"]) .bot-tile.error .tile-state .led::after,
+  :root:not([data-motion="force"]) .bot-tile.needs::before,
+  :root:not([data-motion="force"]) .bot-tile.needs::after,
+  :root:not([data-motion="force"]) .bot-tile.needs .bot-avatar.needs::after,
+  :root:not([data-motion="force"]) .bot-tile.needs .tile-state .led::after,
+  :root:not([data-motion="force"]) .bot-tile.waiting::before,
+  :root:not([data-motion="force"]) .bot-tile.waiting .bot-avatar.waiting::after,
+  :root:not([data-motion="force"]) .bot-tile.waiting .tile-state .led::after,
+  :root:not([data-motion="force"]) .bot-tile.unread::before,
+  :root:not([data-motion="force"]) .bot-tile.unread::after,
+  :root:not([data-motion="force"]) .bot-tile.unread .tile-state .led::after {
     animation: none;
   }
-  .deck,
-  .needs-collapse,
-  .pager-dot i,
-  .auto-progress i,
-  .bot-grid.rebounding,
-  .speed-capsule,
-  .telemetry-hero-panel,
-  .speed-capsule::before,
-  .speed-capsule::after,
-  .speed-aurora-b,
-  .telemetry-hero-panel::before,
-  .telemetry-hero-panel::after,
-  .speed-orb,
-  .speed-orb .orb-flare {
+  :root:not([data-motion="force"]) .deck,
+  :root:not([data-motion="force"]) .needs-collapse,
+  :root:not([data-motion="force"]) .pager-dot i,
+  :root:not([data-motion="force"]) .auto-progress i,
+  :root:not([data-motion="force"]) .bot-grid.rebounding,
+  :root:not([data-motion="force"]) .speed-capsule,
+  :root:not([data-motion="force"]) .telemetry-hero-panel,
+  :root:not([data-motion="force"]) .speed-capsule::before,
+  :root:not([data-motion="force"]) .speed-capsule::after,
+  :root:not([data-motion="force"]) .speed-aurora-b,
+  :root:not([data-motion="force"]) .telemetry-hero-panel::before,
+  :root:not([data-motion="force"]) .telemetry-hero-panel::after,
+  :root:not([data-motion="force"]) .speed-orb,
+  :root:not([data-motion="force"]) .speed-orb .orb-flare {
     transition: none;
   }
-  .bot-tile.running::before,
-  .bot-tile.error::before,
-  .bot-tile.needs::before,
-  .speed-capsule.animated::before,
-  .speed-capsule.animated .speed-aurora-b,
-  .telemetry-hero-panel.animated::before,
-  .telemetry-hero-panel.animated .speed-aurora-b,
-  .kpi.active::before {
+  :root:not([data-motion="force"]) .bot-tile.running::before,
+  :root:not([data-motion="force"]) .bot-tile.error::before,
+  :root:not([data-motion="force"]) .bot-tile.needs::before,
+  :root:not([data-motion="force"]) .speed-capsule.animated::before,
+  :root:not([data-motion="force"]) .speed-capsule.animated .speed-aurora-b,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated::before,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated .speed-aurora-b,
+  :root:not([data-motion="force"]) .kpi.active::before {
     opacity: .56;
     transform: none;
   }
-  .speed-capsule.animated::after,
-  .telemetry-hero-panel.animated::after {
+  :root:not([data-motion="force"]) .speed-capsule.animated::after,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated::after {
     opacity: 0;
   }
-  .speed-capsule.animated .speed-orb i,
-  .telemetry-hero-panel.animated .speed-orb i {
+  :root:not([data-motion="force"]) .speed-capsule.animated .speed-orb i,
+  :root:not([data-motion="force"]) .telemetry-hero-panel.animated .speed-orb i {
     transform: none;
   }
-  .bot-tile.waiting::before,
-  .bot-tile.unread::before {
+  :root:not([data-motion="force"]) .bot-tile.waiting::before,
+  :root:not([data-motion="force"]) .bot-tile.unread::before {
     opacity: .36;
     transform: none;
   }
-  .bot-tile.running::after,
-  .bot-tile.error::after,
-  .bot-tile.needs::after {
+  :root:not([data-motion="force"]) .bot-tile.running::after,
+  :root:not([data-motion="force"]) .bot-tile.error::after,
+  :root:not([data-motion="force"]) .bot-tile.needs::after {
     opacity: 0;
   }
-  .bot-tile.unread::after {
+  :root:not([data-motion="force"]) .bot-tile.unread::after {
     opacity: .34;
     transform: none;
   }
-  .bot-tile.running .bot-avatar.running::after,
-  .bot-tile.error .bot-avatar.error::after,
-  .bot-tile.needs .bot-avatar.needs::after {
+  :root:not([data-motion="force"]) .bot-tile.running .bot-avatar.running::after,
+  :root:not([data-motion="force"]) .bot-tile.error .bot-avatar.error::after,
+  :root:not([data-motion="force"]) .bot-tile.needs .bot-avatar.needs::after {
     opacity: .50;
     transform: scale(1.02);
   }
-  .bot-tile.waiting .bot-avatar.waiting::after {
+  :root:not([data-motion="force"]) .bot-tile.waiting .bot-avatar.waiting::after {
     opacity: .32;
     transform: scale(1.01);
   }
-  .bot-tile.running .tile-state .led::after,
-  .bot-tile.error .tile-state .led::after,
-  .bot-tile.needs .tile-state .led::after {
+  :root:not([data-motion="force"]) .bot-tile.running .tile-state .led::after,
+  :root:not([data-motion="force"]) .bot-tile.error .tile-state .led::after,
+  :root:not([data-motion="force"]) .bot-tile.needs .tile-state .led::after {
     opacity: .50;
     transform: scale(1.1);
   }
-  .bot-tile.waiting .tile-state .led::after,
-  .bot-tile.unread .tile-state .led::after {
+  :root:not([data-motion="force"]) .bot-tile.waiting .tile-state .led::after,
+  :root:not([data-motion="force"]) .bot-tile.unread .tile-state .led::after {
     opacity: .32;
     transform: scale(1.05);
   }
@@ -3618,14 +3670,17 @@ textarea { min-height: 74px; resize: vertical; }
   .telemetry-orb { width: 26px; height: 26px; flex: 0 0 26px; }
   .telemetry-hero-val { font-size: 32px; }
   .telemetry-hero-unit { font-size: 13px; }
-  .telemetry-channels { padding: 8px 10px; gap: 10px; }
-  .channel-cell b { font-size: 15px; }
-  .channel-sub { font-size: 11px; }
+  .telemetry-channels { padding: 8px 8px; gap: 7px; }
+  .channel-cell b { font-size: 13.5px; }
+  .channel-cell b small { font-size: 10px; }
+  .channel-sub { font-size: 10.5px; }
   .odometer-grid { gap: 6px; }
   .odo-cell { padding: 8px 10px; gap: 2px; }
   .odo-cell small { font-size: 11px; }
   .odo-cell strong { font-size: 16px; }
-  .odo-row { grid-template-columns: 46px repeat(3, minmax(0, 1fr)); font-size: 11px; gap: 4px; }
+  .odo-row { grid-template-columns: 50px repeat(3, minmax(0, 1fr)); font-size: 11px; gap: 4px; }
+  .telemetry-empty-hint { font-size: 11px; padding-top: 6px; }
+  .motion-pref-bar { min-height: 40px; padding: 8px 10px; font-size: 11.5px; gap: 8px; }
   .mini-bars { height: 46px; gap: 4px; padding: 6px 5px 3px; }
   .mini-bars-axis { font-size: 10px; }
 
@@ -3863,16 +3918,18 @@ textarea { min-height: 74px; resize: vertical; }
   .telemetry-orb { width: 36px; height: 36px; flex: 0 0 36px; }
   .telemetry-hero-val { font-size: 48px; }
   .telemetry-hero-unit { font-size: 17px; }
-  .telemetry-channels { padding: 12px 14px; gap: 14px; }
-  .channel-cell b { font-size: 22px; }
-  .channel-cell b small { font-size: 13px; }
-  .channel-sub { font-size: 13.5px; }
+  .telemetry-channels { padding: 12px 12px; gap: 12px; }
+  .channel-cell b { font-size: 20px; }
+  .channel-cell b small { font-size: 12px; }
+  .channel-sub { font-size: 13px; }
   .odometer-grid { gap: 10px; }
   .odo-cell { padding: 12px 14px; gap: 5px; }
   .odo-cell small { font-size: 13.5px; }
   .odo-cell strong { font-size: 24px; }
-  .odo-row { grid-template-columns: 64px repeat(3, minmax(0, 1fr)); font-size: 14px; gap: 8px; }
+  .odo-row { grid-template-columns: 68px repeat(3, minmax(0, 1fr)); font-size: 14px; gap: 8px; }
   .odo-ch { font-size: 12.5px; }
+  .telemetry-empty-hint { font-size: 13.5px; padding-top: 10px; }
+  .motion-pref-bar { min-height: 50px; padding: 12px 16px; font-size: 14.5px; }
   .mini-bars { height: 68px; gap: 6px; padding: 10px 8px 5px; }
   .mini-bars-axis { font-size: 12.5px; }
 

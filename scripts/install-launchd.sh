@@ -7,13 +7,14 @@ uid="$(id -u)"
 label="${ORCA_DECK_LAUNCHD_LABEL:-com.orca-deck}"
 config_dir="${ORCA_DECK_DIR:-$HOME/.config/orca-deck}"
 dry_run=0
+skip_build=0
 mode_arg=""
 usb_port_arg=""
 lan_arg=""
 
 usage() {
   cat <<'EOF'
-用法：bash scripts/install-launchd.sh [--mode adb|browser] [--port 3722] [--dry-run] [Mac 局域网 IPv4]
+用法：bash scripts/install-launchd.sh [--mode adb|browser] [--port 3722] [--skip-build] [--dry-run] [Mac 局域网 IPv4]
 
 运行模式：
   adb      ADB 平板副屏模式（USB adb reverse 自动保活 + 局域网 HTTPS，适合 Android 平板副屏）
@@ -24,6 +25,7 @@ usage() {
   - 在非交互环境运行且未指定时，优先沿用 config.json 中已保存的模式，否则默认 adb。
   - adb 模式不传 IP 时自动探测当前 Mac 活跃局域网 IPv4（优先默认路由网卡与 en0/en1）。
   - browser 模式不探测局域网 IP、不签发证书、不依赖 adb。
+  - 安装/更新前若检测到 dist/index.html 缺失或早于源码修改时间，会自动执行 npm run build（可用 --skip-build 跳过）。
 
 可选环境变量：
   ORCA_DECK_MODE           指定运行模式（adb | browser）
@@ -35,6 +37,11 @@ usage() {
   ORCA_DECK_ADB_PATH       手动指定 adb 路径（兼容 ORCA_DECK_ADB_BIN）
   ORCA_DECK_ADB_BIN        手动指定 adb 路径（ORCA_DECK_ADB_PATH 的兼容别名）
   ORCA_DECK_LAUNCHD_LABEL  自定义 LaunchAgent label（默认 com.orca-deck）
+  CODEX_HOME               透传至服务环境，自定义 Codex 日志目录
+  CLAUDE_CONFIG_DIR        透传至服务环境，自定义 Claude Code 配置目录
+  ORCA_DECK_CODEX_DIRS     透传至服务环境，自定义 Codex 遥测扫描目录（冒号或逗号分隔）
+  ORCA_DECK_AGY_DIRS       透传至服务环境，自定义 Antigravity 遥测扫描目录（冒号或逗号分隔）
+  ORCA_DECK_CLAUDE_DIRS    透传至服务环境，自定义 Claude Code 遥测扫描目录（冒号或逗号分隔）
 EOF
 }
 
@@ -42,6 +49,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)
       dry_run=1
+      shift
+      ;;
+    --skip-build)
+      skip_build=1
       shift
       ;;
     --mode)
@@ -384,6 +395,68 @@ else
     /bin)"
 fi
 
+check_dist_freshness() {
+  "$node_bin" -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const root = process.argv[1];
+    const distIndex = path.join(root, "dist", "index.html");
+    let distMtime;
+    try {
+      const st = fs.statSync(distIndex);
+      if (!st.isFile()) { process.stdout.write("missing"); process.exit(0); }
+      distMtime = st.mtimeMs;
+    } catch {
+      process.stdout.write("missing");
+      process.exit(0);
+    }
+    const ignore = new Set([".DS_Store", ".git", "node_modules"]);
+    let newestMtime = -1;
+    let newestPath = "";
+    function walk(target, depth) {
+      if (depth > 8) return;
+      let st;
+      try { st = fs.lstatSync(target); } catch { return; }
+      if (st.isSymbolicLink()) return;
+      if (st.isFile()) {
+        if (st.mtimeMs > newestMtime) {
+          newestMtime = st.mtimeMs;
+          newestPath = path.relative(root, target) || target;
+        }
+        return;
+      }
+      if (!st.isDirectory()) return;
+      let entries;
+      try { entries = fs.readdirSync(target, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        if (ignore.has(entry.name) || entry.isSymbolicLink()) continue;
+        walk(path.join(target, entry.name), depth + 1);
+      }
+    }
+    for (const rel of ["src", "shared", "public", "index.html", "package.json", "vite.config.ts"]) {
+      walk(path.join(root, rel), 0);
+    }
+    if (newestMtime > distMtime) {
+      process.stdout.write("stale:" + newestPath);
+    } else {
+      process.stdout.write("fresh");
+    }
+  ' "$root"
+}
+
+resolve_npm() {
+  if [[ -x "${node_dir}/npm" ]]; then
+    printf '%s\n' "${node_dir}/npm"
+    return 0
+  fi
+  if command -v npm >/dev/null 2>&1; then
+    command -v npm
+    return 0
+  fi
+  return 1
+}
+
+dist_status="$(check_dist_freshness)"
 target="$HOME/Library/LaunchAgents/${label}.plist"
 if (( dry_run == 0 )); then
   if [[ -e "$target" ]]; then
@@ -397,7 +470,20 @@ if (( dry_run == 0 )); then
     echo "如需迁移，请先卸载旧服务，或显式设置 ORCA_DECK_LAUNCHD_LABEL。" >&2
     exit 1
   fi
-  [[ -f "$root/dist/index.html" ]] || { echo '请先运行 npm ci && npm run build' >&2; exit 1; }
+  if (( skip_build == 0 )) && [[ "$dist_status" != "fresh" ]]; then
+    if [[ "$dist_status" == "missing" ]]; then
+      echo "检测到 dist/index.html 缺失，正在自动执行 npm run build..."
+    else
+      echo "检测到 dist/index.html 早于源码（${dist_status#stale:}），正在自动执行 npm run build..."
+    fi
+    npm_bin="$(resolve_npm || true)"
+    [[ -n "$npm_bin" ]] || { echo '未找到 npm，请先手动运行 npm run build' >&2; exit 1; }
+    (cd "$root" && PATH="${node_dir}:${PATH}" "$npm_bin" run build)
+    dist_status="$(check_dist_freshness)"
+  elif (( skip_build == 1 )) && [[ "$dist_status" == stale:* ]]; then
+    echo "提示：已指定 --skip-build，跳过过期 dist/ 重编（${dist_status#stale:} 较新）。" >&2
+  fi
+  [[ -f "$root/dist/index.html" ]] || { echo '未找到 dist/index.html，请先运行 npm ci && npm run build（或移除 --skip-build）' >&2; exit 1; }
 fi
 
 logs="${config_dir}/logs"
@@ -450,6 +536,21 @@ if [[ "$mode" == "adb" ]]; then
     /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_ADB_BIN -string "$adb_bin" "$tmp"
   fi
 fi
+if [[ -n "${CODEX_HOME:-}" ]]; then
+  /usr/bin/plutil -insert EnvironmentVariables.CODEX_HOME -string "${CODEX_HOME}" "$tmp"
+fi
+if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
+  /usr/bin/plutil -insert EnvironmentVariables.CLAUDE_CONFIG_DIR -string "${CLAUDE_CONFIG_DIR}" "$tmp"
+fi
+if [[ -n "${ORCA_DECK_CODEX_DIRS:-}" ]]; then
+  /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_CODEX_DIRS -string "${ORCA_DECK_CODEX_DIRS}" "$tmp"
+fi
+if [[ -n "${ORCA_DECK_AGY_DIRS:-}" ]]; then
+  /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_AGY_DIRS -string "${ORCA_DECK_AGY_DIRS}" "$tmp"
+fi
+if [[ -n "${ORCA_DECK_CLAUDE_DIRS:-}" ]]; then
+  /usr/bin/plutil -insert EnvironmentVariables.ORCA_DECK_CLAUDE_DIRS -string "${ORCA_DECK_CLAUDE_DIRS}" "$tmp"
+fi
 /usr/bin/plutil -replace StandardOutPath -string "$logs/stdout.log" "$tmp"
 /usr/bin/plutil -replace StandardErrorPath -string "$logs/stderr.log" "$tmp"
 /usr/bin/plutil -lint "$tmp"
@@ -470,6 +571,15 @@ else
 fi
 
 if (( dry_run == 1 )); then
+  if (( skip_build == 1 )); then
+    echo "  Build: 已跳过自动构建（--skip-build）"
+  elif [[ "$dist_status" == "missing" ]]; then
+    echo "  Build: 检测到 dist/index.html 缺失，正式安装时将自动执行 npm run build"
+  elif [[ "$dist_status" == stale:* ]]; then
+    echo "  Build: 检测到 dist/index.html 早于源码（${dist_status#stale:}），正式安装时将自动执行 npm run build"
+  else
+    echo "  Build: dist/ 已是最新"
+  fi
   cat "$tmp"
   exit 0
 fi

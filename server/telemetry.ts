@@ -1,15 +1,16 @@
-import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   emptyTelemetry,
+  type Provider,
   type ProviderTelemetry,
   type Telemetry,
   type TelemetryPhase,
   type TelemetryPoint
 } from '../shared/types.ts'
 
-export type Provider = 'codex' | 'agy'
+export type { Provider }
 
 export const TELEMETRY_ACTIVE_WINDOW_MS = 20_000
 export const TELEMETRY_MIN_DURATION_MS = 500
@@ -28,9 +29,19 @@ const HISTORY_RETENTION_MS = (TELEMETRY_HISTORY_MINUTES + 2) * 60_000
 type SpeedSample = {
   provider: Provider
   fileKey: string
+  dedupeKey?: string
   at: number
   outputTokens: number
   durationMs: number
+}
+
+type ClaudeMessageState = {
+  output: number
+  input: number
+  cacheRead: number
+  dayStartMs: number
+  boundaryMs: number | null
+  firstTs: number
 }
 
 type PendingAgyPlanner = {
@@ -72,6 +83,7 @@ type DayCounters = {
 export type TelemetryOptions = {
   codexDirs?: string[]
   agyDirs?: string[]
+  claudeDirs?: string[]
   env?: NodeJS.ProcessEnv
   home?: string
   maxTrackedFiles?: number
@@ -97,17 +109,27 @@ export function localDayStart(now: number): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0).getTime()
 }
 
-function splitEnvDirs(value: string | undefined): string[] | undefined {
+function expandHome(raw: string, home: string): string {
+  if (raw === '~') return home
+  if (raw.startsWith('~/')) return join(home, raw.slice(2))
+  return raw
+}
+
+function splitEnvDirs(value: string | undefined, home = homedir()): string[] | undefined {
   if (value === undefined) return undefined
-  return value.split(':').map(entry => entry.trim()).filter(Boolean)
+  return value
+    .split(/[:,]/)
+    .map(entry => entry.trim())
+    .filter(Boolean)
+    .map(entry => expandHome(entry, home))
 }
 
 export function defaultCodexDirs(env: NodeJS.ProcessEnv = process.env, home = homedir()): string[] {
-  const overridden = splitEnvDirs(env.ORCA_DECK_CODEX_DIRS)
+  const overridden = splitEnvDirs(env.ORCA_DECK_CODEX_DIRS, home)
   if (overridden !== undefined) return overridden
   const roots: string[] = []
   const codexHome = env.CODEX_HOME?.trim()
-  roots.push(codexHome ? join(codexHome, 'sessions') : join(home, '.codex', 'sessions'))
+  roots.push(codexHome ? join(expandHome(codexHome, home), 'sessions') : join(home, '.codex', 'sessions'))
   const accountsRoot = join(home, 'Library', 'Application Support', 'orca', 'codex-accounts')
   try {
     for (const entry of readdirSync(accountsRoot, { withFileTypes: true })) {
@@ -119,9 +141,20 @@ export function defaultCodexDirs(env: NodeJS.ProcessEnv = process.env, home = ho
 }
 
 export function defaultAgyDirs(env: NodeJS.ProcessEnv = process.env, home = homedir()): string[] {
-  const overridden = splitEnvDirs(env.ORCA_DECK_AGY_DIRS)
+  const overridden = splitEnvDirs(env.ORCA_DECK_AGY_DIRS, home)
   if (overridden !== undefined) return overridden
-  return [join(home, 'Library', 'Application Support', 'orca', 'agy-sessions')]
+  return [
+    join(home, 'Library', 'Application Support', 'orca', 'agy-sessions'),
+    join(home, '.gemini', 'antigravity')
+  ]
+}
+
+export function defaultClaudeDirs(env: NodeJS.ProcessEnv = process.env, home = homedir()): string[] {
+  const overridden = splitEnvDirs(env.ORCA_DECK_CLAUDE_DIRS, home)
+  if (overridden !== undefined) return overridden
+  const claudeConfig = env.CLAUDE_CONFIG_DIR?.trim()
+  if (claudeConfig) return [join(expandHome(claudeConfig, home), 'projects')]
+  return [join(home, '.claude', 'projects')]
 }
 
 function dedupeExistingDirs(dirs: readonly string[]): string[] {
@@ -133,6 +166,7 @@ function dedupeExistingDirs(dirs: readonly string[]): string[] {
       const real = realpathSync(dir)
       if (seen.has(real)) continue
       if (!statSync(real).isDirectory()) continue
+      accessSync(real, constants.R_OK)
       seen.add(real)
       out.push(real)
     } catch { /* Missing or unreadable roots are silently skipped. */ }
@@ -156,7 +190,11 @@ function discoverAgyFiles(
 ): DiscoveredFile[] {
   const cutoff = now - maxAgeMs
   const byKey = new Map<string, DiscoveredFile>()
-  const skipDirs = new Set(['annotations', 'builtin', 'cache', 'conversations', 'crashes', 'implicit', 'log', 'node_modules'])
+  const skipDirs = new Set([
+    'annotations', 'bin', 'builtin', 'cache', 'conversations', 'crashes',
+    'daemon', 'implicit', 'lib', 'log', 'node_modules', 'persistent_terminals',
+    'plugin_data', 'presence', 'scratch', 'sidecar_data'
+  ])
 
   const consider = (full: string) => {
     try {
@@ -171,7 +209,24 @@ function discoverAgyFiles(
     } catch { /* Missing or inaccessible transcript file. */ }
   }
 
-  for (const root of dedupeExistingDirs(roots)) {
+  const scanBrainDir = (brainDir: string) => {
+    let brainEntries
+    try {
+      const brainStat = lstatSync(brainDir)
+      if (brainStat.isSymbolicLink() || !brainStat.isDirectory()) return false
+      brainEntries = readdirSync(brainDir, { withFileTypes: true })
+    } catch {
+      return false
+    }
+    for (const conv of brainEntries) {
+      if (conv.isSymbolicLink() || !conv.isDirectory()) continue
+      consider(join(brainDir, conv.name, '.system_generated', 'logs', 'transcript.jsonl'))
+      consider(join(brainDir, conv.name, 'transcript.jsonl'))
+    }
+    return true
+  }
+
+  for (const root of roots) {
     let entries
     try { entries = readdirSync(root, { withFileTypes: true }) } catch { continue }
     for (const entry of entries) {
@@ -183,25 +238,16 @@ function discoverAgyFiles(
       }
       if (!entry.isDirectory() || skipDirs.has(entry.name)) continue
 
-      // Fast path for standard Orca AGY layout: <root>/<session>/brain/<conv>/.system_generated/logs/transcript.jsonl
-      const brainDir = join(full, 'brain')
-      let brainEntries
-      try {
-        const brainStat = lstatSync(brainDir)
-        if (!brainStat.isSymbolicLink() && brainStat.isDirectory()) {
-          brainEntries = readdirSync(brainDir, { withFileTypes: true })
-        }
-      } catch { /* Not a standard session root; check fallback paths below. */ }
-
-      if (brainEntries) {
-        for (const conv of brainEntries) {
-          if (conv.isSymbolicLink() || !conv.isDirectory()) continue
-          consider(join(brainDir, conv.name, '.system_generated', 'logs', 'transcript.jsonl'))
-        }
+      // Standalone Antigravity layout: <root>/brain/<conv>/.system_generated/logs/transcript.jsonl
+      if (entry.name === 'brain') {
+        scanBrainDir(full)
         continue
       }
 
-      // Support custom/test directories: <root>/<conv>/.system_generated/logs/transcript.jsonl or <root>/<conv>/transcript.jsonl
+      // Standard Orca AGY layout: <root>/<session>/brain/<conv>/.system_generated/logs/transcript.jsonl
+      if (scanBrainDir(join(full, 'brain'))) continue
+
+      // Custom/test directories: <root>/<conv>/.system_generated/logs/transcript.jsonl or <root>/<conv>/transcript.jsonl
       consider(join(full, '.system_generated', 'logs', 'transcript.jsonl'))
       consider(join(full, 'transcript.jsonl'))
     }
@@ -229,7 +275,7 @@ function discoverFiles(
       if (entry.isSymbolicLink()) continue
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
-        if (entry.name === 'archived_sessions') continue
+        if (entry.name === 'archived_sessions' || entry.name === 'node_modules' || entry.name === '.git') continue
         walk(full, depth + 1)
         continue
       }
@@ -248,8 +294,17 @@ function discoverFiles(
     }
   }
 
-  for (const root of dedupeExistingDirs(roots)) walk(root, 0)
+  for (const root of roots) walk(root, 0)
   return [...byKey.values()].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxFiles)
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize = MAX_DEDUPE_ENTRIES) {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  if (map.size > maxSize) {
+    const first = map.keys().next().value
+    if (first !== undefined) map.delete(first)
+  }
 }
 
 function rememberBounded(set: Set<string>, key: string, maxSize = MAX_DEDUPE_ENTRIES): boolean {
@@ -285,6 +340,7 @@ function aggregateRate(samples: readonly SpeedSample[], provider?: Provider): nu
 export class TelemetrySampler {
   private codexDirs?: string[]
   private agyDirs?: string[]
+  private claudeDirs?: string[]
   private env: NodeJS.ProcessEnv
   private home: string
   private maxTrackedFiles: number
@@ -298,9 +354,12 @@ export class TelemetrySampler {
   private dayStartMs = -1
   private dedupeUsage = new Set<string>()
   private dedupeSpeed = new Set<string>()
+  private claudeMessages = new Map<string, ClaudeMessageState>()
+  private scannedDirsByProviderCount: Record<Provider, number> = { codex: 0, agy: 0, claude: 0 }
   private dayCounters: Record<Provider, DayCounters> = {
     codex: { output: 0, input: 0, cacheRead: 0, samples: 0 },
-    agy: { output: 0, input: 0, cacheRead: 0, samples: 0 }
+    agy: { output: 0, input: 0, cacheRead: 0, samples: 0 },
+    claude: { output: 0, input: 0, cacheRead: 0, samples: 0 }
   }
   private speedSamples: SpeedSample[] = []
   private lastSnapshot: Telemetry = emptyTelemetry()
@@ -308,6 +367,7 @@ export class TelemetrySampler {
   constructor(options: TelemetryOptions = {}) {
     this.codexDirs = options.codexDirs
     this.agyDirs = options.agyDirs
+    this.claudeDirs = options.claudeDirs
     this.env = options.env ?? process.env
     this.home = options.home ?? homedir()
     this.maxTrackedFiles = options.maxTrackedFiles ?? TELEMETRY_MAX_TRACKED_FILES
@@ -321,17 +381,25 @@ export class TelemetrySampler {
     this.dayStartMs = dayStart
     this.dayCounters = {
       codex: { output: 0, input: 0, cacheRead: 0, samples: 0 },
-      agy: { output: 0, input: 0, cacheRead: 0, samples: 0 }
+      agy: { output: 0, input: 0, cacheRead: 0, samples: 0 },
+      claude: { output: 0, input: 0, cacheRead: 0, samples: 0 }
     }
   }
 
   private discover(now: number) {
     this.lastDiscoveryAt = now
-    const codexRoots = this.codexDirs ?? defaultCodexDirs(this.env, this.home)
-    const agyRoots = this.agyDirs ?? defaultAgyDirs(this.env, this.home)
+    const codexRoots = dedupeExistingDirs(this.codexDirs ?? defaultCodexDirs(this.env, this.home))
+    const agyRoots = dedupeExistingDirs(this.agyDirs ?? defaultAgyDirs(this.env, this.home))
+    const claudeRoots = dedupeExistingDirs(this.claudeDirs ?? defaultClaudeDirs(this.env, this.home))
+    this.scannedDirsByProviderCount = {
+      codex: codexRoots.length,
+      agy: agyRoots.length,
+      claude: claudeRoots.length
+    }
     const discovered = [
       ...discoverFiles(codexRoots, 'codex', now, TELEMETRY_MAX_FILE_AGE_MS, this.maxTrackedFiles).map(f => ({ ...f, provider: 'codex' as const })),
-      ...discoverFiles(agyRoots, 'agy', now, TELEMETRY_MAX_FILE_AGE_MS, this.maxTrackedFiles).map(f => ({ ...f, provider: 'agy' as const }))
+      ...discoverFiles(agyRoots, 'agy', now, TELEMETRY_MAX_FILE_AGE_MS, this.maxTrackedFiles).map(f => ({ ...f, provider: 'agy' as const })),
+      ...discoverFiles(claudeRoots, 'claude', now, TELEMETRY_MAX_FILE_AGE_MS, this.maxTrackedFiles).map(f => ({ ...f, provider: 'claude' as const }))
     ]
     const activeKeys = new Set<string>()
     for (const item of discovered) {
@@ -399,7 +467,36 @@ export class TelemetrySampler {
     if (durationMs < TELEMETRY_MIN_DURATION_MS || durationMs > TELEMETRY_MAX_DURATION_MS) return
     if (at < now - HISTORY_RETENTION_MS || at > now + 60_000) return
     if (!rememberBounded(this.dedupeSpeed, dedupeKey)) return
-    this.speedSamples.push({ provider, fileKey, at, outputTokens, durationMs })
+    this.speedSamples.push({ provider, fileKey, dedupeKey, at, outputTokens, durationMs })
+  }
+
+  private upsertSpeed(
+    provider: Provider,
+    fileKey: string,
+    dedupeKey: string,
+    at: number,
+    outputTokens: number,
+    durationMs: number,
+    now: number
+  ) {
+    const valid =
+      outputTokens > 0
+      && durationMs >= TELEMETRY_MIN_DURATION_MS
+      && durationMs <= TELEMETRY_MAX_DURATION_MS
+      && at >= now - HISTORY_RETENTION_MS
+      && at <= now + 60_000
+    const idx = this.speedSamples.findIndex(s => s.dedupeKey === dedupeKey)
+    if (!valid) {
+      if (idx !== -1) this.speedSamples.splice(idx, 1)
+      return
+    }
+    const next: SpeedSample = { provider, fileKey, dedupeKey, at, outputTokens, durationMs }
+    if (idx !== -1) {
+      this.speedSamples[idx] = next
+    } else {
+      rememberBounded(this.dedupeSpeed, dedupeKey)
+      this.speedSamples.push(next)
+    }
   }
 
   private processCodexLine(file: TrackedFile, line: string, now: number) {
@@ -591,6 +688,109 @@ export class TelemetrySampler {
     file.lastStepMs = ts
   }
 
+  private processClaudeLine(file: TrackedFile, line: string, now: number) {
+    if (!line.includes('"usage"') && !line.includes('"user"')) return
+    let obj: any
+    try { obj = JSON.parse(line) } catch { return }
+    if (!obj || typeof obj !== 'object') return
+    const ts = parseTimestamp(obj.timestamp ?? obj.created_at ?? obj.createdAt)
+    if (ts === null) return
+
+    const msg = obj.message && typeof obj.message === 'object' ? obj.message : undefined
+    const type = typeof obj.type === 'string' ? obj.type : ''
+    const role = typeof msg?.role === 'string' ? msg.role : typeof obj.role === 'string' ? obj.role : ''
+
+    if (type === 'user' || role === 'user') {
+      file.callBoundaryMs = ts
+      return
+    }
+
+    const usage = (msg?.usage && typeof msg.usage === 'object' ? msg.usage : undefined)
+      ?? (obj.usage && typeof obj.usage === 'object' ? obj.usage : undefined)
+    if (!usage) return
+    if (type && type !== 'assistant' && role !== 'assistant') return
+
+    const outputTokens = nonNegInt(usage.output_tokens)
+    const directInput = nonNegInt(usage.input_tokens)
+    const cacheCreate = nonNegInt(usage.cache_creation_input_tokens)
+    const cacheRead = nonNegInt(usage.cache_read_input_tokens)
+    const uncachedInput = directInput + cacheCreate
+    if (outputTokens === 0 && uncachedInput === 0 && cacheRead === 0) return
+
+    const msgId = typeof msg?.id === 'string' && msg.id.trim() ? msg.id.trim() : ''
+    const reqId = typeof obj.requestId === 'string' && obj.requestId.trim()
+      ? obj.requestId.trim()
+      : typeof obj.request_id === 'string' && obj.request_id.trim()
+        ? obj.request_id.trim()
+        : ''
+    const uuid = typeof obj.uuid === 'string' && obj.uuid.trim() ? obj.uuid.trim() : ''
+    const msgKey = msgId
+      ? `claude:msg:${msgId}`
+      : reqId
+        ? `claude:req:${reqId}`
+        : uuid
+          ? `claude:uuid:${uuid}`
+          : `claude:line:${file.fileKey}:${ts}:${outputTokens}:${uncachedInput}:${cacheRead}`
+
+    const explicitDuration = typeof obj.durationMs === 'number' && Number.isFinite(obj.durationMs)
+      ? obj.durationMs
+      : typeof obj.duration_ms === 'number' && Number.isFinite(obj.duration_ms)
+        ? obj.duration_ms
+        : null
+    const isToday = ts >= this.dayStartMs && ts <= now + 60_000
+    const prev = this.claudeMessages.get(msgKey)
+
+    if (!prev) {
+      const boundaryMs = file.callBoundaryMs
+      file.callBoundaryMs = null
+      const state: ClaudeMessageState = {
+        output: outputTokens,
+        input: uncachedInput,
+        cacheRead,
+        dayStartMs: isToday ? this.dayStartMs : -1,
+        boundaryMs,
+        firstTs: ts
+      }
+      setBoundedMap(this.claudeMessages, msgKey, state)
+      if (isToday) {
+        const bucket = this.dayCounters.claude
+        bucket.output += outputTokens
+        bucket.input += uncachedInput
+        bucket.cacheRead += cacheRead
+        bucket.samples += 1
+      }
+      const durationMs = explicitDuration ?? (boundaryMs !== null ? ts - boundaryMs : null)
+      if (durationMs !== null) {
+        this.upsertSpeed('claude', file.fileKey, msgKey, ts, outputTokens, durationMs, now)
+      }
+      return
+    }
+
+    const deltaOut = Math.max(0, outputTokens - prev.output)
+    const deltaIn = Math.max(0, uncachedInput - prev.input)
+    const deltaCache = Math.max(0, cacheRead - prev.cacheRead)
+    if (deltaOut === 0 && deltaIn === 0 && deltaCache === 0) return
+
+    prev.output += deltaOut
+    prev.input += deltaIn
+    prev.cacheRead += deltaCache
+    if (isToday) {
+      const bucket = this.dayCounters.claude
+      bucket.output += deltaOut
+      bucket.input += deltaIn
+      bucket.cacheRead += deltaCache
+      if (prev.dayStartMs !== this.dayStartMs) {
+        bucket.samples += 1
+        prev.dayStartMs = this.dayStartMs
+      }
+    }
+    const durationMs = explicitDuration
+      ?? (prev.boundaryMs !== null ? ts - prev.boundaryMs : (ts > prev.firstTs ? ts - prev.firstTs : null))
+    if (durationMs !== null) {
+      this.upsertSpeed('claude', file.fileKey, msgKey, ts, prev.output, durationMs, now)
+    }
+  }
+
   private pollFile(file: TrackedFile, now: number) {
     let st
     try { st = lstatSync(file.path) } catch { return false }
@@ -652,7 +852,8 @@ export class TelemetrySampler {
             const trimmed = lines[i].trim()
             if (!trimmed) continue
             if (file.provider === 'codex') this.processCodexLine(file, trimmed, now)
-            else this.processAgyLine(file, trimmed, now)
+            else if (file.provider === 'agy') this.processAgyLine(file, trimmed, now)
+            else this.processClaudeLine(file, trimmed, now)
           }
         }
       }
@@ -687,7 +888,8 @@ export class TelemetrySampler {
       const activeSamples = this.speedSamples.filter(s => s.at >= activeCutoff)
       const codexRate = aggregateRate(activeSamples, 'codex')
       const agyRate = aggregateRate(activeSamples, 'agy')
-      const totalRate = codexRate + agyRate
+      const claudeRate = aggregateRate(activeSamples, 'claude')
+      const totalRate = codexRate + agyRate + claudeRate
 
       let phase: TelemetryPhase
       let totalTokPerSec: number | null
@@ -716,10 +918,17 @@ export class TelemetrySampler {
         todayCacheRead: this.dayCounters.agy.cacheRead,
         samples: this.dayCounters.agy.samples
       }
+      const claude: ProviderTelemetry = {
+        tokPerSec: Math.round(claudeRate),
+        todayOutput: this.dayCounters.claude.output,
+        todayInput: this.dayCounters.claude.input,
+        todayCacheRead: this.dayCounters.claude.cacheRead,
+        samples: this.dayCounters.claude.samples
+      }
 
-      const outputTokens = codex.todayOutput + agy.todayOutput
-      const inputTokens = codex.todayInput + agy.todayInput
-      const cacheReadTokens = codex.todayCacheRead + agy.todayCacheRead
+      const outputTokens = codex.todayOutput + agy.todayOutput + claude.todayOutput
+      const inputTokens = codex.todayInput + agy.todayInput + claude.todayInput
+      const cacheReadTokens = codex.todayCacheRead + agy.todayCacheRead + claude.todayCacheRead
       const totalPrompt = inputTokens + cacheReadTokens
       const cacheHitRate = totalPrompt > 0
         ? Math.min(100, Math.max(0, Math.round((cacheReadTokens / totalPrompt) * 1000) / 10))
@@ -737,9 +946,10 @@ export class TelemetrySampler {
       this.lastSnapshot = {
         phase,
         totalTokPerSec,
-        byProvider: { codex, agy },
+        byProvider: { codex, agy, claude },
         today: { outputTokens, inputTokens, cacheReadTokens, cacheHitRate, history },
-        updatedAt: now
+        updatedAt: now,
+        scannedDirs: this.scannedDirCount
       }
       return this.lastSnapshot
     } catch {
@@ -754,5 +964,15 @@ export class TelemetrySampler {
 
   get trackedCount(): number {
     return this.tracked.size
+  }
+
+  get scannedDirCount(): number {
+    return this.scannedDirsByProviderCount.codex
+      + this.scannedDirsByProviderCount.agy
+      + this.scannedDirsByProviderCount.claude
+  }
+
+  get scannedDirsByProvider(): Record<Provider, number> {
+    return { ...this.scannedDirsByProviderCount }
   }
 }

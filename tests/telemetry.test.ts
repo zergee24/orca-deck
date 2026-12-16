@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import {
   defaultAgyDirs,
+  defaultClaudeDirs,
   defaultCodexDirs,
   TELEMETRY_MAX_DURATION_MS,
   TELEMETRY_MIN_DURATION_MS,
@@ -61,7 +62,7 @@ test('Codex token_usage_record computes throughput, avoids double-counting reaso
     writeFileSync(file, lines.join('\n') + '\n')
     setMtime(file, now - 5_000)
 
-    const sampler = new TelemetrySampler({ codexDirs: [root], agyDirs: [] })
+    const sampler = new TelemetrySampler({ codexDirs: [root], agyDirs: [], claudeDirs: [] })
     const snap = sampler.sample(now, true)
     assert.equal(snap.phase, 'active')
     assert.equal(snap.totalTokPerSec, 100)
@@ -148,7 +149,7 @@ test('Codex legacy event_msg/token_count handles deltas, duplicate snapshots, co
     writeFileSync(file, lines.join('\n') + '\n')
     setMtime(file, now - 3_000)
 
-    const sampler = new TelemetrySampler({ codexDirs: [root], agyDirs: [] })
+    const sampler = new TelemetrySampler({ codexDirs: [root], agyDirs: [], claudeDirs: [] })
     const snap = sampler.sample(now, true)
     assert.equal(snap.phase, 'active')
     // Sequential calls 1 (200 tok / 2s) + 3 (100 tok / 2s) in same file => 300 / 4s = 75 tok/s (not 150!)
@@ -181,7 +182,7 @@ test('AGY transcript.jsonl measures planner throughput via next step & EOF mtime
     writeFileSync(file, lines.join('\n') + '\n')
     setMtime(file, now - 2_000)
 
-    const sampler = new TelemetrySampler({ codexDirs: [], agyDirs: [root] })
+    const sampler = new TelemetrySampler({ codexDirs: [], agyDirs: [root], claudeDirs: [] })
     const snap = sampler.sample(now, true)
     assert.equal(snap.phase, 'active')
     // Turn 1 (400 / 4s) + Turn 3 (600 / 4s) in same file => 1000 / 8s = 125 tok/s
@@ -235,9 +236,10 @@ test('incremental byteOffset tailing handles appended lines, partial lines, para
     setMtime(f1, now - 7_000)
     setMtime(f2, now - 7_000)
 
-    const env = { ORCA_DECK_CODEX_DIRS: codexDir, ORCA_DECK_AGY_DIRS: agyDir }
+    const env = { ORCA_DECK_CODEX_DIRS: codexDir, ORCA_DECK_AGY_DIRS: agyDir, ORCA_DECK_CLAUDE_DIRS: '' }
     assert.deepEqual(defaultCodexDirs(env), [codexDir])
     assert.deepEqual(defaultAgyDirs(env), [agyDir])
+    assert.deepEqual(defaultClaudeDirs(env), [])
 
     const sampler = new TelemetrySampler({ env, initialTailBytes: 220 })
     const first = sampler.sample(now, true)
@@ -267,11 +269,207 @@ test('incremental byteOffset tailing handles appended lines, partial lines, para
 test('missing telemetry directories degrade silently to idle', () => {
   const sampler = new TelemetrySampler({
     codexDirs: ['/tmp/definitely-missing-orca-deck-codex-dir'],
-    agyDirs: ['/tmp/definitely-missing-orca-deck-agy-dir']
+    agyDirs: ['/tmp/definitely-missing-orca-deck-agy-dir'],
+    claudeDirs: ['/tmp/definitely-missing-orca-deck-claude-dir']
   })
   const snap = sampler.sample(Date.now(), false)
   assert.equal(snap.phase, 'idle')
   assert.equal(snap.totalTokPerSec, 0)
+  assert.equal(snap.byProvider.claude.tokPerSec, 0)
+  assert.equal(snap.byProvider.claude.samples, 0)
   assert.equal(snap.today.outputTokens, 0)
   assert.equal(snap.today.cacheHitRate, null)
+  assert.equal(sampler.scannedDirCount, 0)
+  assert.equal(snap.scannedDirs, 0)
+})
+
+test('Claude Code JSONL incremental tailing dedupes streaming chunks by message.id/requestId/uuid, computes tok/s and daily odometer', () => {
+  const root = mkdtempSync(join(tmpdir(), 'deck-tel-claude-'))
+  try {
+    const now = Date.now()
+    const projDir = join(root, 'sample-workspace-a')
+    const subDir = join(projDir, 'sess-001', 'subagents')
+    mkdirSync(subDir, { recursive: true })
+    const mainFile = join(projDir, 'sess-001.jsonl')
+    const subFile = join(subDir, 'agent-a1.jsonl')
+
+    // Turn 1: user at -10s, streaming chunk 1 at -8s (output 120), final chunk 2 at -6s (output 400, same message.id),
+    // exact duplicate chunk 3 at -5.8s (must NOT double count)
+    // Duration = 4s, output = 400 => 100 tok/s
+    // Uncached input = 1000 + 500 (cache_creation) = 1500, cache_read = 8500 => cache hit = 85%
+    const initialLines = [
+      JSON.stringify({ type: 'user', uuid: 'u-1', timestamp: iso(now - 10_000), message: { role: 'user', content: 'synthetic prompt' } }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-1a',
+        requestId: 'req_turn1',
+        timestamp: iso(now - 8_000),
+        message: {
+          id: 'msg_turn1',
+          role: 'assistant',
+          stop_reason: null,
+          usage: { input_tokens: 1_000, cache_creation_input_tokens: 500, cache_read_input_tokens: 8_500, output_tokens: 120 }
+        }
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-1b',
+        requestId: 'req_turn1',
+        timestamp: iso(now - 6_000),
+        message: {
+          id: 'msg_turn1',
+          role: 'assistant',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 1_000, cache_creation_input_tokens: 500, cache_read_input_tokens: 8_500, output_tokens: 400 }
+        }
+      }),
+      // Exact duplicate chunk with a new uuid but same message.id must be ignored
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-1c',
+        requestId: 'req_turn1',
+        timestamp: iso(now - 5_800),
+        message: {
+          id: 'msg_turn1',
+          role: 'assistant',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 1_000, cache_creation_input_tokens: 500, cache_read_input_tokens: 8_500, output_tokens: 400 }
+        }
+      })
+    ]
+    writeFileSync(mainFile, initialLines.join('\n') + '\n')
+    setMtime(mainFile, now - 5_000)
+
+    // Subagent file using top-level usage + requestId dedupe: 2s duration, 100 output => 50 tok/s
+    const subLines = [
+      JSON.stringify({ type: 'user', uuid: 'su-1', timestamp: iso(now - 7_000) }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'sa-1',
+        requestId: 'req_sub1',
+        timestamp: iso(now - 5_000),
+        usage: { input_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 800, output_tokens: 100 }
+      }),
+      // Duplicate requestId without message.id must be ignored
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'sa-2',
+        requestId: 'req_sub1',
+        timestamp: iso(now - 4_800),
+        usage: { input_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 800, output_tokens: 100 }
+      })
+    ]
+    writeFileSync(subFile, subLines.join('\n') + '\n')
+    setMtime(subFile, now - 4_500)
+
+    const sampler = new TelemetrySampler({ codexDirs: [], agyDirs: [], claudeDirs: [root] })
+    const snap1 = sampler.sample(now, true)
+    assert.equal(snap1.phase, 'active')
+    // Parallel files: main (400/4s = 100 tok/s) + subagent (100/2s = 50 tok/s) = 150 tok/s
+    assert.equal(snap1.byProvider.claude.tokPerSec, 150)
+    assert.equal(snap1.totalTokPerSec, 150)
+    assert.equal(snap1.byProvider.claude.todayOutput, 500)
+    assert.equal(snap1.byProvider.claude.todayInput, 1_700) // (1000+500) + 200
+    assert.equal(snap1.byProvider.claude.todayCacheRead, 9_300) // 8500 + 800
+    assert.equal(snap1.byProvider.claude.samples, 2)
+    assert.equal(snap1.today.cacheHitRate, 84.5) // 9300 / 11000 = 84.545... -> 84.5%
+    assert.equal(sampler.scannedDirCount, 1)
+    assert.deepEqual(sampler.scannedDirsByProvider, { codex: 0, agy: 0, claude: 1 })
+
+    // Append Turn 2 with <500ms duration (200ms) -> odometer counts tokens, speed guardrail rejects anomalous rate
+    appendFileSync(mainFile, [
+      JSON.stringify({ type: 'user', uuid: 'u-2', timestamp: iso(now - 2_200) }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-2',
+        timestamp: iso(now - 2_000),
+        message: {
+          id: 'msg_fast',
+          role: 'assistant',
+          usage: { input_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 80 }
+        }
+      })
+    ].join('\n') + '\n')
+    setMtime(mainFile, now - 1_900)
+
+    const snap2 = sampler.sample(now, true)
+    assert.equal(snap2.byProvider.claude.tokPerSec, 150) // <0.5s sample excluded from speed
+    assert.equal(snap2.byProvider.claude.todayOutput, 580)
+    assert.equal(snap2.byProvider.claude.samples, 3)
+
+    // Append Turn 3 incrementally: 2s duration, 200 out -> mainFile total = (400+200)/(4+2) = 100 tok/s, + subFile 50 = 150 tok/s
+    appendFileSync(mainFile, [
+      JSON.stringify({ type: 'user', uuid: 'u-3', timestamp: iso(now - 3_500) }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-3',
+        timestamp: iso(now - 1_500),
+        message: {
+          id: 'msg_turn3',
+          role: 'assistant',
+          usage: { input_tokens: 300, cache_creation_input_tokens: 100, cache_read_input_tokens: 600, output_tokens: 200 }
+        }
+      })
+    ].join('\n') + '\n')
+    setMtime(mainFile, now - 1_400)
+
+    const snap3 = sampler.sample(now, true)
+    assert.equal(snap3.byProvider.claude.tokPerSec, 150)
+    assert.equal(snap3.byProvider.claude.todayOutput, 780)
+    assert.equal(snap3.byProvider.claude.samples, 4)
+  } finally {
+    rmSync(root, { recursive: true })
+  }
+})
+
+test('standalone Antigravity directory coexists with Orca AGY and comma/colon env overrides resolve cleanly', () => {
+  const root = mkdtempSync(join(tmpdir(), 'deck-tel-standalone-'))
+  try {
+    const fakeHome = join(root, 'home')
+    const orcaAgy = join(fakeHome, 'Library', 'Application Support', 'orca', 'agy-sessions', 'sess-a', 'brain', 'conv-a', '.system_generated', 'logs')
+    const standaloneAgy = join(fakeHome, '.gemini', 'antigravity', 'brain', 'conv-b', '.system_generated', 'logs')
+    const claudeCustom = join(root, 'custom-claude', 'projects')
+    mkdirSync(orcaAgy, { recursive: true })
+    mkdirSync(standaloneAgy, { recursive: true })
+    mkdirSync(claudeCustom, { recursive: true })
+
+    // Verify default directory discovery helpers
+    assert.deepEqual(defaultAgyDirs({}, fakeHome), [
+      join(fakeHome, 'Library', 'Application Support', 'orca', 'agy-sessions'),
+      join(fakeHome, '.gemini', 'antigravity')
+    ])
+    assert.deepEqual(defaultClaudeDirs({}, fakeHome), [join(fakeHome, '.claude', 'projects')])
+    assert.deepEqual(defaultClaudeDirs({ CLAUDE_CONFIG_DIR: join(root, 'custom-claude') }, fakeHome), [claudeCustom])
+    // Comma & colon mixed list with ~ expansion
+    assert.deepEqual(
+      defaultClaudeDirs({ ORCA_DECK_CLAUDE_DIRS: `${claudeCustom},~/.claude/extra:/tmp/third` }, fakeHome),
+      [claudeCustom, join(fakeHome, '.claude', 'extra'), '/tmp/third']
+    )
+
+    const now = Date.now()
+    const orcaFile = join(orcaAgy, 'transcript.jsonl')
+    const standaloneFile = join(standaloneAgy, 'transcript.jsonl')
+    writeFileSync(orcaFile, [
+      JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', created_at: iso(now - 8_000), input_tokens: 100, cache_read_tokens: 900, output_tokens: 200 }),
+      JSON.stringify({ step_index: 1, type: 'GENERIC', created_at: iso(now - 6_000) })
+    ].join('\n') + '\n')
+    writeFileSync(standaloneFile, [
+      JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', created_at: iso(now - 8_000), input_tokens: 100, cache_read_tokens: 900, output_tokens: 300 }),
+      JSON.stringify({ step_index: 1, type: 'GENERIC', created_at: iso(now - 6_000) })
+    ].join('\n') + '\n')
+    setMtime(orcaFile, now - 5_000)
+    setMtime(standaloneFile, now - 5_000)
+
+    const sampler = new TelemetrySampler({ home: fakeHome, env: { ORCA_DECK_CODEX_DIRS: '', ORCA_DECK_CLAUDE_DIRS: '' } })
+    const snap = sampler.sample(now, true)
+    assert.equal(snap.phase, 'active')
+    // Orca AGY (200/2s = 100) + standalone AGY (300/2s = 150) = 250 tok/s
+    assert.equal(snap.byProvider.agy.tokPerSec, 250)
+    assert.equal(snap.byProvider.agy.todayOutput, 500)
+    assert.equal(snap.byProvider.agy.samples, 2)
+    assert.equal(sampler.scannedDirCount, 2)
+    assert.deepEqual(sampler.scannedDirsByProvider, { codex: 0, agy: 2, claude: 0 })
+  } finally {
+    rmSync(root, { recursive: true })
+  }
 })

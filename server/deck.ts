@@ -110,6 +110,7 @@ export class Deck {
       nextTelemetry.totalTokPerSec,
       nextTelemetry.byProvider.codex.tokPerSec,
       nextTelemetry.byProvider.agy.tokPerSec,
+      nextTelemetry.byProvider.claude.tokPerSec,
       nextTelemetry.today.outputTokens,
       nextTelemetry.today.inputTokens,
       nextTelemetry.today.cacheReadTokens,

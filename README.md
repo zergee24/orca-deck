@@ -24,9 +24,9 @@ ORCA DECK 通过本机 Orca CLI、只读 SQLite 与本地增量日志遥测，�
   - 安装与配置阶段（`bash scripts/install-launchd.sh` 或 `npm run setup`）可选 `adb`（平板副屏）或 `browser`（纯本机浏览器），也可通过 `npm run manage -- mode [adb|browser]` 随时查看与切换；
   - `browser` 模式仅监听本机回环地址，零证书、零 ADB 依赖，配合 `npm run open` 通过本机私钥管理套接字签发 60 秒一次性令牌一键免密直开独立 App 窗口。
 - **液态极光算力能量核（`tok/s`）与今日里程表**：
-  - 零外部依赖、零网络请求的本地只读增量尾部采样器（`server/telemetry.ts`），按 `inode + size + byteOffset` 增量读取近 24 小时活跃的 Codex 与 Antigravity 会话日志；
-  - 顶栏呼吸位采用纯 GPU `transform/opacity` 驱动的双层反向极光 + 等离子能量球（按吞吐率分 4 档热力光谱：`cool` / `steady` / `warm` / `hot`，支持 `prefers-reduced-motion` 自动静止）；
-  - 点击展开右侧 **「LIVE · 算力遥测」** 面板，查看 Codex / AGY 分通道实时速率、今日输出/输入/缓存命中率里程表及近 15 分钟吞吐柱图。
+  - 零外部依赖、零网络请求的本地只读增量尾部采样器（`server/telemetry.ts`），按 `inode + size + byteOffset` 增量读取近 24 小时活跃的系统/Orca 托管 Codex 日志（兼容 `token_usage_record` 与旧式 `event_msg/token_count`）、Antigravity（Orca 托管与独立 `~/.gemini/antigravity/`）`transcript.jsonl` 以及 Claude Code（`~/.claude/projects/` / `CLAUDE_CONFIG_DIR/projects`）JSONL 日志；
+  - 顶栏呼吸位采用纯 GPU `transform/opacity` 驱动的双层反向极光 + 等离子能量球（按吞吐率分 4 档热力光谱：`cool` / `steady` / `warm` / `hot`）；如 macOS 开启了「减弱动态效果」（`prefers-reduced-motion`），默认尊重系统设置保持静止，同时右栏遥测与值守视图提供一键独立动效开关，可随时在尊重系统设置与强制开启动效间切换；
+  - 点击展开右侧 **「LIVE · 算力遥测」** 面板，查看 Codex / AGY / Claude 三通道实时速率、今日输出/输入/缓存命中率里程表及近 15 分钟吞吐柱图。
 - **Bot 会话灯墙与侧边栏同步**：
   - 只读读取 Orca `profile-state.db`，与 Mac 端 Orca 侧边栏 Bot 排序实时保持一致；
   - 区分 **待拍板 / 运行中 / 故障 / 等待外部 / 有更新 / 空闲** 6 档状态色与差异化微动效，支持故障点击确认（新故障自动复响）、多页手势滑动翻页与防误触守卫。
@@ -91,7 +91,7 @@ npm ci && npm run build
 bash scripts/install-launchd.sh
 ```
 
-- 交互终端会自动弹出双模式选择菜单（`adb` / `browser`）；
+- 交互终端会自动弹出双模式选择菜单（`adb` / `browser`）；安装/重装前会自动检测缺失或过期的 `dist/` 并触发 `npm run build`（可传 `--skip-build` 跳过），同时将自定义遥测环境变量（`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`ORCA_DECK_*_DIRS`）透传至 LaunchAgent 环境；
 - 也支持通过参数或环境变量非交互指定模式（以下局域网 IP 示例采用 RFC 5737 保留地址 `192.0.2.10`，请替换为你的实际 `<MAC_LAN_IP>`）：
 
 ```sh
@@ -191,13 +191,30 @@ ORCA DECK 严格遵循 4/8px 空间网格与同心圆角体系，针对三类常
 - **无活跃 `adb` 时安全自动拉起兜底**：仅当确认本机完全没有运行/监听中的 `adb` server 时（二次确认 + 并发锁 + 失败指数退避），自动拉起单一 `adb` 守护进程并恢复 `reverse`；端口优先顺序：`ORCA_DECK_ADB_PORT` → 本进程已记忆的外部 `adb` 端口 → 默认 `5037`；
 - **仅转发已授权实体设备**：自动跳过 `emulator-*`、离线及未授权设备，自动建立并恢复 `adb reverse tcp:3722 tcp:3722`；
 - **静默降级与稳健探测**：支持 `ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 及常见跨机安装路径；未安装 `adb` 时静默跳过，且不会把非 `ENOENT` 临时探测错误或外置卷瞬时离线误报为未安装；
-- 可选环境变量：`ORCA_DECK_MODE`、`ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`。
+- 可选环境变量：`ORCA_DECK_MODE`、`ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`、`ORCA_DECK_CLAUDE_DIRS`。
 - 手动单次建立或移除 USB 端口转发：
 
 ```sh
 bash scripts/usb-connect.sh <DEVICE_SERIAL>
 adb -s <DEVICE_SERIAL> reverse --remove tcp:3722
 ```
+
+---
+
+## 升级指南
+
+拉取新版本代码后，请同步更新依赖、重新编译前端 `dist/` 并重启服务：
+
+```sh
+git pull && npm ci && npm run build
+```
+
+- **使用 LaunchAgent 常驻服务时**：执行下方重启命令生效（若需重装服务，`bash scripts/install-launchd.sh` 也会自动检测过期或缺失的 `dist/` 并触发 `npm run build`；如需跳过可传 `--skip-build`）：
+  ```sh
+  launchctl kickstart -k "gui/$(id -u)/com.orca-deck"
+  ```
+- **前台运行时**：停止旧进程后重新执行 `npm start`（启动时若检测到 `dist/` 过期也会自动输出升级提示）。
+- 刷新浏览器/平板页面后，Service Worker 会自动切换到最新壳版本并清理旧缓存。
 
 ---
 

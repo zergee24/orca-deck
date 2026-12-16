@@ -16,7 +16,42 @@ export {
 
 export const ERROR_ALERT_TTL_MS = 90 * 60_000
 export const ACKED_ERRORS_KEY = 'deck:acked-errors'
+export const MOTION_PREF_KEY = 'deck:motion-pref'
 export type AckedErrors = Record<string, number>
+export type MotionPref = 'auto' | 'force'
+
+export function normalizeMotionPref(raw: unknown): MotionPref {
+  return raw === 'force' ? 'force' : 'auto'
+}
+
+export function nextMotionPref(current: MotionPref): MotionPref {
+  return current === 'force' ? 'auto' : 'force'
+}
+
+export function readMotionPref(): MotionPref {
+  try {
+    const raw = localStorage.getItem(MOTION_PREF_KEY)
+    if (raw === 'force') return 'force'
+    if (raw === 'auto') return 'auto'
+    return normalizeMotionPref(JSON.parse(raw ?? 'null'))
+  } catch {
+    return 'auto'
+  }
+}
+
+export function isTelemetryEmpty(telemetry: Telemetry): boolean {
+  const { codex, agy, claude } = telemetry.byProvider
+  return (telemetry.totalTokPerSec ?? 0) === 0
+    && codex.tokPerSec === 0
+    && agy.tokPerSec === 0
+    && claude.tokPerSec === 0
+    && codex.samples === 0
+    && agy.samples === 0
+    && claude.samples === 0
+    && telemetry.today.outputTokens === 0
+    && telemetry.today.inputTokens === 0
+    && telemetry.today.cacheReadTokens === 0
+}
 
 export function isAlertableErrorSession(session: Session, now?: number, ttlMs = ERROR_ALERT_TTL_MS): boolean {
   if (session.light !== 'error' || session.historicalError) return false

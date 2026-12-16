@@ -18,6 +18,7 @@ export const compareSessions = (a: Session, b: Session) =>
       || (a.stalled && b.stalled ? (a.activityAt ?? a.at ?? 0) - (b.activityAt ?? b.at ?? 0) : 0)
     : 0)
   || (b.at ?? 0) - (a.at ?? 0)
+export type Provider = 'codex' | 'agy' | 'claude'
 export type TelemetryPhase = 'active' | 'waiting' | 'idle' | 'unavailable'
 export type ProviderTelemetry = {
   tokPerSec: number;
@@ -37,9 +38,10 @@ export type TelemetryToday = {
 export type Telemetry = {
   phase: TelemetryPhase;
   totalTokPerSec: number | null;
-  byProvider: { codex: ProviderTelemetry; agy: ProviderTelemetry };
+  byProvider: Record<Provider, ProviderTelemetry>;
   today: TelemetryToday;
   updatedAt: number;
+  scannedDirs?: number;
 }
 export function emptyTelemetry(now = Date.now(), phase: TelemetryPhase = 'idle'): Telemetry {
   return {
@@ -47,7 +49,8 @@ export function emptyTelemetry(now = Date.now(), phase: TelemetryPhase = 'idle')
     totalTokPerSec: phase === 'idle' ? 0 : null,
     byProvider: {
       codex: { tokPerSec: 0, todayOutput: 0, todayInput: 0, todayCacheRead: 0, samples: 0 },
-      agy: { tokPerSec: 0, todayOutput: 0, todayInput: 0, todayCacheRead: 0, samples: 0 }
+      agy: { tokPerSec: 0, todayOutput: 0, todayInput: 0, todayCacheRead: 0, samples: 0 },
+      claude: { tokPerSec: 0, todayOutput: 0, todayInput: 0, todayCacheRead: 0, samples: 0 }
     },
     today: { outputTokens: 0, inputTokens: 0, cacheReadTokens: 0, cacheHitRate: null, history: [] },
     updatedAt: now

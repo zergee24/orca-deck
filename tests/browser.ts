@@ -61,7 +61,7 @@ const mocked = stub([bot, active, fault, waitBot, unread, empty], [
   }
 })
 const access = new Access(directory)
-const deck = new Deck(mocked.cli, directory, () => web.broadcast(), undefined, undefined, new TelemetrySampler({ codexDirs: [], agyDirs: [] }))
+const deck = new Deck(mocked.cli, directory, () => web.broadcast(), undefined, undefined, new TelemetrySampler({ codexDirs: [], agyDirs: [], claudeDirs: [] }))
 const web = new Web(deck, access, join(process.cwd(), 'dist'), join(directory, 'unused-ca.crt'))
 let origin = ''
 const server = createServer((req, res) => void web.handle({ channel: 'usb', origin }, req, res))
@@ -76,8 +76,9 @@ try {
     phase: 'active',
     totalTokPerSec: 225,
     byProvider: {
-      codex: { tokPerSec: 138, todayOutput: 182_400, todayInput: 1_240_000, todayCacheRead: 22_800_000, samples: 124 },
-      agy: { tokPerSec: 87, todayOutput: 245_600, todayInput: 2_160_000, todayCacheRead: 31_400_000, samples: 96 }
+      codex: { tokPerSec: 110, todayOutput: 152_400, todayInput: 1_040_000, todayCacheRead: 20_800_000, samples: 102 },
+      agy: { tokPerSec: 75, todayOutput: 195_600, todayInput: 1_760_000, todayCacheRead: 26_400_000, samples: 84 },
+      claude: { tokPerSec: 40, todayOutput: 80_000, todayInput: 600_000, todayCacheRead: 7_000_000, samples: 34 }
     },
     today: {
       outputTokens: 428_000,
@@ -249,7 +250,10 @@ try {
   await page.getByRole('heading', { name: '全军团算力遥测' }).waitFor()
   assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 算力遥测')
   assert.equal(await page.locator('.telemetry-hero-val').textContent(), '225')
-  assert.match((await page.locator('.telemetry-channels').textContent())!, /CODEX.*138.*AGY.*87/)
+  assert.match((await page.locator('.telemetry-channels').textContent())!, /CODEX.*110.*AGY.*75.*CLAUDE.*40/)
+  assert.match((await page.locator('.odo-breakdown').textContent())!, /CODEX.*AGY.*CLAUDE/)
+  assert.equal(await page.locator('[data-telemetry-empty-hint="true"]').count(), 0)
+  assert.equal(await page.locator('[data-motion-toggle]').count(), 0)
   assert.match((await page.locator('.odometer-grid').textContent())!, /428\.0K.*94\.1%/)
   assert.equal(await page.locator('.mini-bar').count(), 15)
   const heroMotion = await page.evaluate(() => {
@@ -290,23 +294,100 @@ try {
   assert.equal(heroMotion.orbFlareDur, 14)
   assert.equal(heroMotion.inlineStyle, '')
 
-  // Verify prefers-reduced-motion cleanly disables iridescent liquid aurora, plasma orb & KPI breathing animations
+  // Verify prefers-reduced-motion cleanly disables iridescent liquid aurora, plasma orb & KPI breathing animations,
+  // shows the inline motion override prompt, and restores all animations immediately when toggled to data-motion="force"
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.locator('[data-motion-toggle="auto"]').waitFor()
+  assert.match((await page.locator('[data-motion-toggle="auto"]').textContent())!, /系统已开启减弱动态效果.*点击开启动效/)
   const reducedMotion = await page.evaluate(() => {
     const cap = document.querySelector('.speed-capsule')!
     const hero = document.querySelector('.telemetry-hero-panel')!
     const kpiRun = document.querySelector('.kpi.running.active')!
+    const runTile = document.querySelector('.bot-tile.running')!
     return {
+      dataMotion: document.documentElement.dataset.motion ?? null,
       capBefore: getComputedStyle(cap, '::before').animationName,
       capAuroraB: getComputedStyle(cap.querySelector('.speed-aurora-b')!).animationName,
       capAfter: getComputedStyle(cap, '::after').animationName,
       capOrb: getComputedStyle(cap.querySelector('.speed-orb .orb-core')!).animationName,
       heroBefore: getComputedStyle(hero, '::before').animationName,
-      kpiBefore: getComputedStyle(kpiRun, '::before').animationName
+      kpiBefore: getComputedStyle(kpiRun, '::before').animationName,
+      runTileBefore: getComputedStyle(runTile, '::before').animationName
     }
   })
-  assert.deepEqual(reducedMotion, { capBefore: 'none', capAuroraB: 'none', capAfter: 'none', capOrb: 'none', heroBefore: 'none', kpiBefore: 'none' })
+  assert.deepEqual(reducedMotion, {
+    dataMotion: null,
+    capBefore: 'none',
+    capAuroraB: 'none',
+    capAfter: 'none',
+    capOrb: 'none',
+    heroBefore: 'none',
+    kpiBefore: 'none',
+    runTileBefore: 'none'
+  })
+
+  // Toggle force-motion ON -> data-motion="force", persisted to deck:motion-pref, all animations resume despite OS Reduce Motion
+  await page.locator('[data-motion-toggle="auto"]').click()
+  await page.locator('[data-motion-toggle="force"]').waitFor()
+  assert.match((await page.locator('[data-motion-toggle="force"]').textContent())!, /已忽略系统减弱动态效果.*恢复跟随系统/)
+  const forcedMotion = await page.evaluate(() => {
+    const cap = document.querySelector('.speed-capsule')!
+    const hero = document.querySelector('.telemetry-hero-panel')!
+    const kpiRun = document.querySelector('.kpi.running.active')!
+    const runTile = document.querySelector('.bot-tile.running')!
+    return {
+      dataMotion: document.documentElement.dataset.motion ?? null,
+      storedPref: localStorage.getItem('deck:motion-pref'),
+      capBefore: getComputedStyle(cap, '::before').animationName,
+      capAuroraB: getComputedStyle(cap.querySelector('.speed-aurora-b')!).animationName,
+      capAfter: getComputedStyle(cap, '::after').animationName,
+      capOrb: getComputedStyle(cap.querySelector('.speed-orb .orb-core')!).animationName,
+      heroBefore: getComputedStyle(hero, '::before').animationName,
+      kpiBefore: getComputedStyle(kpiRun, '::before').animationName,
+      runTileBefore: getComputedStyle(runTile, '::before').animationName
+    }
+  })
+  assert.deepEqual(forcedMotion, {
+    dataMotion: 'force',
+    storedPref: '"force"',
+    capBefore: 'speed-aurora-drift',
+    capAuroraB: 'speed-aurora-counter',
+    capAfter: 'speed-prism-sheen',
+    capOrb: 'orb-spin-cw',
+    heroBefore: 'speed-aurora-drift',
+    kpiBefore: 'kpi-segment-glow',
+    runTileBefore: 'aurora-drift'
+  })
+
+  // Toggle back to auto -> animations respect OS Reduce Motion again
+  await page.locator('[data-motion-toggle="force"]').click()
+  await page.locator('[data-motion-toggle="auto"]').waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.motion ?? null), null)
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.speed-capsule')!, '::before').animationName), 'none')
+
+  // When OS Reduce Motion is off, inline prompt disappears cleanly (zero extra UI footprint)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.locator('[data-motion-toggle]').waitFor({ state: 'detached' })
+
+  // Verify empty-telemetry hint appears cleanly when all channels have 0 samples & 0 speed, then restore
+  const savedTelemetry = deck.snapshot.telemetry
+  deck.snapshot.telemetry = {
+    phase: 'idle',
+    totalTokPerSec: 0,
+    byProvider: {
+      codex: { tokPerSec: 0, todayOutput: 0, todayInput: 0, todayCacheRead: 0, samples: 0 },
+      agy: { tokPerSec: 0, todayOutput: 0, todayInput: 0, todayCacheRead: 0, samples: 0 },
+      claude: { tokPerSec: 0, todayOutput: 0, todayInput: 0, todayCacheRead: 0, samples: 0 }
+    },
+    today: { outputTokens: 0, inputTokens: 0, cacheReadTokens: 0, cacheHitRate: null, history: [] },
+    updatedAt: at
+  }
+  web.broadcast()
+  await page.locator('[data-telemetry-empty-hint="true"]').waitFor()
+  assert.match((await page.locator('[data-telemetry-empty-hint="true"]').textContent())!, /Codex \/ AGY \/ Claude/)
+  deck.snapshot.telemetry = savedTelemetry
+  web.broadcast()
+  await page.locator('[data-telemetry-empty-hint="true"]').waitFor({ state: 'detached' })
 
   const telHOverflow1280 = await page.evaluate(() => {
     const s = document.querySelector('.inspector-scroll')!

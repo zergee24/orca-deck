@@ -6,10 +6,11 @@ import {
   ACKED_ERRORS_KEY, acknowledgeBotError, answers, automationProgress, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
   formatCacheHitRate, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
-  isSessionStalled, needsStatusKind, PIXEL_SHIFT_INTERVAL_MS, pixelShiftAt, pickDraft, primaryText, quotaLevel,
+  isSessionStalled, isTelemetryEmpty, MOTION_PREF_KEY, needsStatusKind, nextMotionPref,
+  PIXEL_SHIFT_INTERVAL_MS, pixelShiftAt, pickDraft, primaryText, quotaLevel, readMotionPref,
   runningMotionDurations, sessionElapsedMs, sessionSilentMs, speedDisplay, store, stored, summarizeRunningBot,
   tightestQuotaWindow, tileStateLabel, tileTone, toolActionSessionLabel, worstQuotaLevel,
-  type AckedErrors, type Draft, type NeedsStatusKind
+  type AckedErrors, type Draft, type MotionPref, type NeedsStatusKind
 } from './state.ts'
 import { armClickGuard, classifySwipeAxis, consumeSuppressedClick, createClickGuard, dampedDragOffset, isEdgeGesture, resetClickGuard, resolveSwipe, type SwipeAxis } from './swipe.ts'
 import './style.css'
@@ -114,6 +115,51 @@ function useWake(enabled: boolean) {
   return state
 }
 
+function useSystemReducedMotion() {
+  const [reduced, setReduced] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const update = () => setReduced(mq.matches)
+    update()
+    mq.addEventListener?.('change', update)
+    return () => mq.removeEventListener?.('change', update)
+  }, [])
+  return reduced
+}
+
+function MotionPrefBar({
+  systemReduced,
+  motionPref,
+  onToggle
+}: {
+  systemReduced: boolean
+  motionPref: MotionPref
+  onToggle: () => void
+}) {
+  if (!systemReduced) return null
+  const forced = motionPref === 'force'
+  return (
+    <button
+      type="button"
+      className={`motion-pref-bar ${forced ? 'forced' : 'reduced'}`}
+      data-motion-toggle={motionPref}
+      aria-pressed={forced}
+      onClick={onToggle}
+    >
+      <span className="motion-pref-copy">
+        <i className={`led ${forced ? 'ok' : 'waiting'}`} aria-hidden="true" />
+        <span>{forced ? '已忽略系统减弱动态效果' : '系统已开启减弱动态效果'}</span>
+      </span>
+      <span className="motion-pref-action">{forced ? '恢复跟随系统' : '点击开启动效'}</span>
+    </button>
+  )
+}
+
 function Pair({ access, onPair }: { access: Access; onPair: (access: Access) => void }) {
   const mode: DeckMode = access.mode ?? 'adb'
   const isBrowser = mode === 'browser'
@@ -173,6 +219,22 @@ function App() {
   const [toast, setToast] = useState('')
   const mountedAt = useRef(Date.now())
   const [full, setFull] = useState(Boolean(document.fullscreenElement))
+  const [motionPref, setMotionPref] = useState<MotionPref>(() => readMotionPref())
+  const systemReducedMotion = useSystemReducedMotion()
+  const toggleMotionPref = useCallback(() => {
+    setMotionPref(prev => {
+      const next = nextMotionPref(prev)
+      store(MOTION_PREF_KEY, next)
+      return next
+    })
+  }, [])
+  useLayoutEffect(() => {
+    if (motionPref === 'force') {
+      document.documentElement.dataset.motion = 'force'
+    } else {
+      delete document.documentElement.dataset.motion
+    }
+  }, [motionPref])
   const [glanced, setGlanced] = useState<Record<string, string>>(() => stored('deck:glanced', {}))
   const [ackedErrors, setAckedErrors] = useState<AckedErrors>(() => stored<AckedErrors>(ACKED_ERRORS_KEY, {}))
   const ackedErrorsRef = useRef(ackedErrors)
@@ -911,7 +973,13 @@ function App() {
               {sessions ? (
                 <SessionList sessions={sessions} now={now} onFocus={focus} errorAcked={botErrorAcked} />
               ) : selected.type === 'telemetry' ? (
-                <TelemetryView telemetry={telemetry} now={now} />
+                <TelemetryView
+                  telemetry={telemetry}
+                  now={now}
+                  systemReduced={systemReducedMotion}
+                  motionPref={motionPref}
+                  onToggleMotion={toggleMotionPref}
+                />
               ) : selected.type === 'quota' ? (
                 <QuotaView quotas={allQuotas} now={now} />
               ) : selected.type === 'auto' ? (
@@ -926,6 +994,9 @@ function App() {
                   now={now}
                   onPickBot={b => pick({ type: 'bot', id: b.id }, b.sessions)}
                   onPickQuota={() => pick({ type: 'quota' })}
+                  systemReduced={systemReducedMotion}
+                  motionPref={motionPref}
+                  onToggleMotion={toggleMotionPref}
                 />
               )}
             </div>
@@ -937,10 +1008,14 @@ function App() {
   </main>
 }
 
-function StandbyConsole({ bots, botLights, quotas, deliveries, needsKind, now, onPickBot, onPickQuota }: {
+function StandbyConsole({
+  bots, botLights, quotas, deliveries, needsKind, now, onPickBot, onPickQuota,
+  systemReduced, motionPref, onToggleMotion
+}: {
   bots: Bot[]; botLights: Map<string, Light>; quotas: Quota[]; deliveries: Delivery[];
   needsKind: NeedsStatusKind; now: number;
   onPickBot: (bot: Bot) => void; onPickQuota: () => void;
+  systemReduced: boolean; motionPref: MotionPref; onToggleMotion: () => void;
 }) {
   const [expanded, setExpanded] = useState(false)
   const runningEntries = bots
@@ -1086,6 +1161,8 @@ function StandbyConsole({ bots, botLights, quotas, deliveries, needsKind, now, o
         <div className="standby-quiet">暂无近期处理回执</div>
       )}
     </section>
+
+    <MotionPrefBar systemReduced={systemReduced} motionPref={motionPref} onToggle={onToggleMotion} />
   </div>
 }
 
@@ -1134,7 +1211,12 @@ function SessionList({ sessions, now, onFocus, errorAcked }: {
   </div>
 }
 
-function TelemetryView({ telemetry, now }: { telemetry: Telemetry; now: number }) {
+function TelemetryView({
+  telemetry, now, systemReduced, motionPref, onToggleMotion
+}: {
+  telemetry: Telemetry; now: number;
+  systemReduced: boolean; motionPref: MotionPref; onToggleMotion: () => void;
+}) {
   const speed = speedDisplay(telemetry)
   const phaseLabel =
     telemetry.phase === 'active' ? '实时输出' :
@@ -1147,6 +1229,8 @@ function TelemetryView({ telemetry, now }: { telemetry: Telemetry; now: number }
   const hitRate = telemetry.today.cacheHitRate
   const codex = telemetry.byProvider.codex
   const agy = telemetry.byProvider.agy
+  const claude = telemetry.byProvider.claude
+  const empty = isTelemetryEmpty(telemetry)
 
   return <div className="telemetry-stack">
     <section
@@ -1178,6 +1262,12 @@ function TelemetryView({ telemetry, now }: { telemetry: Telemetry; now: number }
           <span className="eyebrow">AGY</span>
           <b className="mono-inline">{agy.tokPerSec} <small>tok/s</small></b>
           <small className="channel-sub">今日 {agy.samples} 轮</small>
+        </div>
+        <i className="channel-sep" aria-hidden="true" />
+        <div className="channel-cell">
+          <span className="eyebrow">CLAUDE</span>
+          <b className="mono-inline">{claude.tokPerSec} <small>tok/s</small></b>
+          <small className="channel-sub">今日 {claude.samples} 轮</small>
         </div>
       </div>
     </section>
@@ -1221,7 +1311,20 @@ function TelemetryView({ telemetry, now }: { telemetry: Telemetry; now: number }
           <span className="mono-inline">入 {formatTokens(agy.todayInput)}</span>
           <span className="mono-inline">缓 {formatTokens(agy.todayCacheRead)}</span>
         </div>
+        <div className="odo-row">
+          <span className="odo-ch">CLAUDE</span>
+          <span className="mono-inline">出 {formatTokens(claude.todayOutput)}</span>
+          <span className="mono-inline">入 {formatTokens(claude.todayInput)}</span>
+          <span className="mono-inline">缓 {formatTokens(claude.todayCacheRead)}</span>
+        </div>
       </div>
+      {empty && (
+        <p className="telemetry-empty-hint" data-telemetry-empty-hint="true">
+          {telemetry.phase === 'unavailable'
+            ? '暂无法读取本地遥测日志，请检查日志目录权限'
+            : '正在监听 Codex / AGY / Claude 本地日志源，有运行会话后自动出数'}
+        </p>
+      )}
     </section>
 
     <section className="telemetry-panel">
@@ -1245,6 +1348,8 @@ function TelemetryView({ telemetry, now }: { telemetry: Telemetry; now: number }
         <span>现在</span>
       </div>
     </section>
+
+    <MotionPrefBar systemReduced={systemReduced} motionPref={motionPref} onToggle={onToggleMotion} />
   </div>
 }
 

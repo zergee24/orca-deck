@@ -10,6 +10,7 @@ import {
   readDeckConfig,
   saveDeckConfig
 } from './config.ts'
+import { checkDistFreshness, formatDistWarning } from './dist-check.ts'
 
 export type SetupCliArgs = {
   mode?: DeckMode
@@ -64,22 +65,28 @@ async function promptMode(current: DeckMode): Promise<DeckMode> {
   }
 }
 
-function printNextSteps(mode: DeckMode, dir: string) {
-  console.log('')
-  console.log(`已完成配置：${modeLabel(mode)}`)
-  console.log(`配置文件已写入：${configFilePath(dir)}（权限 0600）`)
-  console.log('')
-  console.log('下一步：')
-  if (mode === 'browser') {
-    console.log('  1) 安装 macOS 登录自启：bash scripts/install-launchd.sh --mode browser')
-    console.log('     或前台启动：npm start')
-    console.log('  2) 一键在本机浏览器打开：npm run open')
-  } else {
-    console.log('  1) 安装 macOS 登录自启（自动签发本地证书）：bash scripts/install-launchd.sh --mode adb')
-    console.log('     或前台启动：bash scripts/certs.sh && npm start')
-    console.log('  2) 生成平板配对码：npm run manage -- pair')
+export function printNextSteps(mode: DeckMode, dir: string, options: { rootDir?: string; distDir?: string; log?: (line: string) => void } = {}) {
+  const log = options.log ?? console.log
+  const distWarn = formatDistWarning(checkDistFreshness({ rootDir: options.rootDir, distDir: options.distDir }), 'setup')
+  log('')
+  log(`已完成配置：${modeLabel(mode)}`)
+  log(`配置文件已写入：${configFilePath(dir)}（权限 0600）`)
+  if (distWarn) {
+    log('')
+    log(distWarn)
   }
-  console.log('  * 随时切换模式：npm run manage -- mode adb  或  npm run manage -- mode browser')
+  log('')
+  log('下一步：')
+  if (mode === 'browser') {
+    log('  1) 安装 macOS 登录自启：bash scripts/install-launchd.sh --mode browser')
+    log('     或前台启动：npm start')
+    log('  2) 一键在本机浏览器打开：npm run open')
+  } else {
+    log('  1) 安装 macOS 登录自启（自动签发本地证书）：bash scripts/install-launchd.sh --mode adb')
+    log('     或前台启动：bash scripts/certs.sh && npm start')
+    log('  2) 生成平板配对码：npm run manage -- pair')
+  }
+  log('  * 随时切换模式：npm run manage -- mode adb  或  npm run manage -- mode browser')
 }
 
 async function main() {

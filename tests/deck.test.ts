@@ -19,7 +19,8 @@ import {
   acknowledgeBotError, answers, automationProgress, botAlertErrorAt, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
   formatCacheHitRate, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
-  isSessionStalled, needsStatusKind, PIXEL_SHIFT_INTERVAL_MS, PIXEL_SHIFT_PATH, pixelShiftAt, pickDraft,
+  isSessionStalled, isTelemetryEmpty, needsStatusKind, nextMotionPref, normalizeMotionPref,
+  PIXEL_SHIFT_INTERVAL_MS, PIXEL_SHIFT_PATH, pixelShiftAt, pickDraft,
   quotaLevel, runningMotionDurations, speedDisplay, speedMotionDurations, summarizeRunningBot, tightestQuotaWindow, tileStateLabel,
   tileTone, toolActionLabel, toolActionSessionLabel, worstQuotaLevel
 } from '../src/state.ts'
@@ -327,7 +328,7 @@ test('CLI receipts fail closed with success, refusal or unknown', () => {
   assert.equal(receipt({ code: null, signal: 'SIGTERM', stdout: '' }).state, 'unknown')
 })
 
-const emptySampler = () => new TelemetrySampler({ codexDirs: [], agyDirs: [] })
+const emptySampler = () => new TelemetrySampler({ codexDirs: [], agyDirs: [], claudeDirs: [] })
 
 function setup(avatars?: AvatarStore) {
   const dir = mkdtempSync(join(tmpdir(), 'deck-unit-'))
@@ -1015,4 +1016,15 @@ test('telemetry display helpers classify iridescent speed tiers, constant deep-s
   assert.equal(formatCacheHitRate(null), '—')
   assert.equal(formatCacheHitRate(94.9), '94.9%')
   assert.equal(formatCacheHitRate(80), '80%')
+
+  // Empty telemetry detection & motion preference helpers
+  assert.equal(isTelemetryEmpty(emptyTelemetry(0, 'idle')), true)
+  const nonEmpty = emptyTelemetry(0, 'idle')
+  nonEmpty.byProvider.claude.samples = 1
+  assert.equal(isTelemetryEmpty(nonEmpty), false)
+  assert.equal(normalizeMotionPref('force'), 'force')
+  assert.equal(normalizeMotionPref('auto'), 'auto')
+  assert.equal(normalizeMotionPref('anything-else'), 'auto')
+  assert.equal(nextMotionPref('auto'), 'force')
+  assert.equal(nextMotionPref('force'), 'auto')
 })

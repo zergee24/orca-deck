@@ -3,7 +3,7 @@ import { createServer as http, type Server as HttpServer } from 'node:http'
 import { createServer as https, type Server as HttpsServer } from 'node:https'
 import { createConnection, createServer as ipc, isIPv4, type AddressInfo } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { DeckMode } from '../shared/types.ts'
 import { Access } from './access.ts'
 import { AdbKeepalive } from './adb-keepalive.ts'
@@ -17,6 +17,7 @@ import {
   type ModeSource
 } from './config.ts'
 import { Deck } from './deck.ts'
+import { checkDistFreshness, formatDistWarning, RUNTIME_DIST_SOURCE_ENTRIES } from './dist-check.ts'
 import { Web } from './http.ts'
 
 export type KeepaliveController = { start(): void; stop(): void }
@@ -25,6 +26,7 @@ export type StartDeckServerOptions = {
   argv?: readonly string[]
   env?: NodeJS.ProcessEnv
   dir?: string
+  rootDir?: string
   distDir?: string
   orca?: Orca
   networkInterfacesFn?: typeof networkInterfaces
@@ -197,6 +199,13 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
   }
 
   const boundUsbPort = (usbServer.address() as AddressInfo | null)?.port ?? usbPort
+  const distCheck = checkDistFreshness({
+    rootDir: options.rootDir ?? dirname(distDir),
+    distDir,
+    sources: RUNTIME_DIST_SOURCE_ENTRIES
+  })
+  const distWarn = formatDistWarning(distCheck, 'runtime')
+  if (distWarn) log(distWarn)
   if (mode === 'browser') {
     log(`ORCA DECK · 模式: 本机浏览器 (browser) · ${usbEntry.origin} · 本机运行 npm run open 一键直开（或 npm run manage -- pair）`)
   } else {

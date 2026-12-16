@@ -1,14 +1,40 @@
 import { execFile } from 'node:child_process'
+import { accessSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-export const ORCA = process.env.ORCA_BIN?.trim() || '/Applications/Orca.app/Contents/Resources/bin/orca'
+function isExecutable(file: string): boolean {
+  try {
+    accessSync(file, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function resolveOrcaBin(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  const explicit = env.ORCA_BIN?.trim()
+  if (explicit) return explicit
+  const candidates = [
+    '/Applications/Orca.app/Contents/Resources/bin/orca',
+    join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca'),
+    '/opt/homebrew/bin/orca',
+    '/usr/local/bin/orca'
+  ]
+  for (const candidate of candidates) {
+    if (isExecutable(candidate)) return candidate
+  }
+  return '/Applications/Orca.app/Contents/Resources/bin/orca'
+}
+
 const home = homedir()
+export const ORCA = resolveOrcaBin(process.env, home)
 const env = {
   HOME: home,
   PATH: [...new Set([
     dirname(ORCA),
     '/Applications/Orca.app/Contents/Resources/bin',
+    join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin'),
     join(home, '.local/bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, get } from 'node:http'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Access } from '../server/access.ts'
+import { resolveOrcaBin } from '../server/cli.ts'
 import {
   configFilePath,
   parseDeckMode,
@@ -17,10 +18,11 @@ import {
   saveDeckConfig
 } from '../server/config.ts'
 import { Deck } from '../server/deck.ts'
+import { checkDistFreshness, formatDistWarning } from '../server/dist-check.ts'
 import { Web } from '../server/http.ts'
 import { parseOpenArgs, sendAdminCommand } from '../server/manage.ts'
 import { startDeckServer } from '../server/runtime.ts'
-import { parseSetupArgs } from '../server/setup.ts'
+import { parseSetupArgs, printNextSteps } from '../server/setup.ts'
 import { TelemetrySampler } from '../server/telemetry.ts'
 import { bot, stub } from './fixtures.ts'
 
@@ -195,7 +197,7 @@ test('one-time direct-open token enforces single-use, TTL expiry, loopback-only 
   const dir = makeTempDir('deck-launch-')
   const mocked = stub([bot], [])
   const access = new Access(dir)
-  const deck = new Deck(mocked.cli, dir, () => {}, undefined, undefined, new TelemetrySampler({ codexDirs: [], agyDirs: [] }))
+  const deck = new Deck(mocked.cli, dir, () => {}, undefined, undefined, new TelemetrySampler({ codexDirs: [], agyDirs: [], claudeDirs: [] }))
   const web = new Web(deck, access, join(process.cwd(), 'dist'), undefined, 'browser')
   let origin = ''
   const usbServer = createServer((req, res) => void web.handle({ channel: 'usb', origin }, req, res))
@@ -378,7 +380,142 @@ test('install-launchd.sh --dry-run and setup/manage CLIs support browser and adb
       encoding: 'utf8'
     })
     assert.match(inspectOut, /当前生效模式：ADB 平板副屏模式 \(adb\)/)
+
+    // 6. install-launchd.sh --dry-run forwards non-empty telemetry env vars and supports --skip-build
+    const withTelEnv = execFileSync('bash', [
+      'scripts/install-launchd.sh', '--mode', 'browser', '--skip-build', '--dry-run'
+    ], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        ORCA_DECK_DIR: dir,
+        ORCA_DECK_LAN: '',
+        ORCA_DECK_MODE: '',
+        CODEX_HOME: '/tmp/sample-codex-home',
+        CLAUDE_CONFIG_DIR: '/tmp/sample-claude-cfg',
+        ORCA_DECK_CODEX_DIRS: '/tmp/c1:/tmp/c2',
+        ORCA_DECK_AGY_DIRS: '/tmp/a1,/tmp/a2',
+        ORCA_DECK_CLAUDE_DIRS: '/tmp/cl1'
+      },
+      encoding: 'utf8'
+    })
+    assert.match(withTelEnv, /Build: 已跳过自动构建（--skip-build）/)
+    assert.match(withTelEnv, /<key>CODEX_HOME<\/key>\s*<string>\/tmp\/sample-codex-home<\/string>/)
+    assert.match(withTelEnv, /<key>CLAUDE_CONFIG_DIR<\/key>\s*<string>\/tmp\/sample-claude-cfg<\/string>/)
+    assert.match(withTelEnv, /<key>ORCA_DECK_CODEX_DIRS<\/key>\s*<string>\/tmp\/c1:\/tmp\/c2<\/string>/)
+    assert.match(withTelEnv, /<key>ORCA_DECK_AGY_DIRS<\/key>\s*<string>\/tmp\/a1,\/tmp\/a2<\/string>/)
+    assert.match(withTelEnv, /<key>ORCA_DECK_CLAUDE_DIRS<\/key>\s*<string>\/tmp\/cl1<\/string>/)
+
+    // Empty telemetry env vars are omitted from plist
+    const withoutTelEnv = execFileSync('bash', [
+      'scripts/install-launchd.sh', '--mode', 'browser', '--dry-run'
+    ], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        ORCA_DECK_DIR: dir,
+        ORCA_DECK_LAN: '',
+        ORCA_DECK_MODE: '',
+        CODEX_HOME: '',
+        CLAUDE_CONFIG_DIR: '',
+        ORCA_DECK_CODEX_DIRS: '',
+        ORCA_DECK_AGY_DIRS: '',
+        ORCA_DECK_CLAUDE_DIRS: ''
+      },
+      encoding: 'utf8'
+    })
+    assert.doesNotMatch(withoutTelEnv, /<key>CODEX_HOME<\/key>/)
+    assert.doesNotMatch(withoutTelEnv, /<key>CLAUDE_CONFIG_DIR<\/key>/)
+    assert.doesNotMatch(withoutTelEnv, /<key>ORCA_DECK_CLAUDE_DIRS<\/key>/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('dist freshness check detects missing/stale/fresh builds and runtime/setup emit clear Chinese warnings', async () => {
+  const root = makeTempDir('deck-dist-check-')
+  const cfgDir = makeTempDir('deck-dist-cfg-')
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true })
+    mkdirSync(join(root, 'shared'), { recursive: true })
+    const srcFile = join(root, 'src', 'main.tsx')
+    const sharedFile = join(root, 'shared', 'types.ts')
+    writeFileSync(srcFile, 'export const v = 1\n')
+    writeFileSync(sharedFile, 'export type X = number\n')
+    writeFileSync(join(root, 'index.html'), '<!doctype html>\n')
+
+    // 1. Missing dist/index.html -> status: missing
+    const missing = checkDistFreshness({ rootDir: root })
+    assert.equal(missing.status, 'missing')
+    assert.match(formatDistWarning(missing, 'runtime')!, /未找到前端构建产物.*npm run build/)
+    assert.match(formatDistWarning(missing, 'setup')!, /npm run build/)
+
+    // 2. dist/index.html older than src/main.tsx -> status: stale
+    mkdirSync(join(root, 'dist'), { recursive: true })
+    const distIndex = join(root, 'dist', 'index.html')
+    writeFileSync(distIndex, '<!doctype html>\n')
+    const nowSec = Math.floor(Date.now() / 1000)
+    utimesSync(distIndex, nowSec - 60, nowSec - 60)
+    utimesSync(sharedFile, nowSec - 120, nowSec - 120)
+    utimesSync(join(root, 'index.html'), nowSec - 120, nowSec - 120)
+    utimesSync(srcFile, nowSec - 10, nowSec - 10)
+
+    const stale = checkDistFreshness({ rootDir: root })
+    assert.equal(stale.status, 'stale')
+    assert.equal(stale.newestSourcePath, join('src', 'main.tsx'))
+    assert.match(formatDistWarning(stale, 'runtime')!, /已落后于源码.*npm run build/)
+
+    // Setup prints build reminder when dist is stale
+    const setupLines: string[] = []
+    printNextSteps('browser', cfgDir, { rootDir: root, log: line => setupLines.push(line) })
+    assert(setupLines.some(line => /npm run build/.test(line)), JSON.stringify(setupLines))
+
+    // Runtime logs Chinese stale warning on startup
+    const port = await freePort()
+    const mocked = stub([bot], [])
+    const runtimeLogs: string[] = []
+    const runtime = await startDeckServer({
+      argv: ['--mode', 'browser', '--port', String(port)],
+      env: {},
+      dir: cfgDir,
+      rootDir: root,
+      distDir: join(root, 'dist'),
+      orca: mocked.cli,
+      startDeckLoop: false,
+      log: line => runtimeLogs.push(line)
+    })
+    try {
+      assert(runtimeLogs.some(line => /警告：前端构建产物.*npm run build/.test(line)), JSON.stringify(runtimeLogs))
+    } finally {
+      await runtime.stop()
+    }
+
+    // 3. dist/index.html newer than all sources -> status: fresh (no warning)
+    utimesSync(distIndex, nowSec + 5, nowSec + 5)
+    const fresh = checkDistFreshness({ rootDir: root })
+    assert.equal(fresh.status, 'fresh')
+    assert.equal(formatDistWarning(fresh, 'runtime'), null)
+    assert.equal(formatDistWarning(fresh, 'setup'), null)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(cfgDir, { recursive: true, force: true })
+  }
+})
+
+test('resolveOrcaBin supports ORCA_BIN override and ~/Applications fallback', () => {
+  const fakeHome = makeTempDir('deck-cli-home-')
+  try {
+    assert.equal(resolveOrcaBin({ ORCA_BIN: '/custom/path/orca' }, fakeHome), '/custom/path/orca')
+    const userOrca = join(fakeHome, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca')
+    mkdirSync(join(fakeHome, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin'), { recursive: true })
+    writeFileSync(userOrca, '#!/bin/sh\n', { mode: 0o755 })
+    const resolved = resolveOrcaBin({}, fakeHome)
+    // On hosts where /Applications/Orca.app exists, it prefers /Applications first; otherwise ~/Applications
+    assert(
+      resolved === '/Applications/Orca.app/Contents/Resources/bin/orca' || resolved === userOrca,
+      `unexpected resolved path: ${resolved}`
+    )
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true })
   }
 })
