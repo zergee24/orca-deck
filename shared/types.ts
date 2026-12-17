@@ -81,11 +81,21 @@ export type Quota = {
 export type Automation = { id: string; name: string; next: number | null; mode: string }
 export type Source = 'worktrees' | 'items' | 'automations' | 'quota' | 'bots'
 export type Freshness = { at: number | null; failed: boolean }
+export type MicStatus = {
+  supported: boolean;
+  available: boolean;
+  active: boolean;
+  deviceName: string | null;
+  sampleRate: number;
+  level: number;
+  error: string | null;
+}
 export type Snapshot = {
   bots: Bot[]; standalone: Session[]; items: Item[]; automations: Automation[]; quota: Quota[];
   deliveries: Delivery[]; sources: Record<Source, Freshness>; idle: boolean;
   telemetry?: Telemetry;
   mode?: DeckMode;
+  mic?: MicStatus;
 }
 export const stateText: Record<Light, string> = {
   needs: '待拍板', error: '故障', unread: '有更新', running: '运行中', waiting: '等待外部', idle: '空闲', unknown: '状态待核'

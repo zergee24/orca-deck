@@ -13,6 +13,7 @@ import {
   type AckedErrors, type Draft, type MotionPref, type NeedsStatusKind
 } from './state.ts'
 import { armClickGuard, classifySwipeAxis, consumeSuppressedClick, createClickGuard, dampedDragOffset, isEdgeGesture, resetClickGuard, resolveSwipe, type SwipeAxis } from './swipe.ts'
+import { RemoteMicClient, type MicClientSnapshot } from './mic.ts'
 import './style.css'
 
 type Access = { paired: boolean; csrf: string; mode?: DeckMode }
@@ -73,6 +74,26 @@ function FullscreenIcon({ active }: { active: boolean }) {
   ) : (
     <svg className="icon-seg" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
       <path d="M3.5 6.5v-3h3M14.5 6.5v-3h-3M3.5 11.5v3h3M14.5 11.5v3h-3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function MicIcon({ active }: { active: boolean }) {
+  return (
+    <svg className="icon-mic" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+      <rect
+        x="6.5"
+        y="2.5"
+        width="5"
+        height="8"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? '0.24' : undefined}
+      />
+      <path d="M4.2 8.5a4.8 4.8 0 0 0 9.6 0" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M9 13.3v2.4M6.6 15.7h4.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   )
 }
@@ -217,6 +238,52 @@ function App() {
   const [dragPhase, setDragPhase] = useState<'idle' | 'dragging' | 'rebounding'>('idle')
   const [pageMotion, setPageMotion] = useState<{ direction: -1 | 0 | 1; token: number }>({ direction: 0, token: 0 })
   const [toast, setToast] = useState('')
+  const [micState, setMicState] = useState<MicClientSnapshot>({
+    phase: 'off', deviceName: null, sampleRate: null, error: null, code: null
+  })
+  const [micNotice, setMicNotice] = useState('')
+  const micNoticeTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const micBtnRef = useRef<HTMLButtonElement>(null)
+  const micClientRef = useRef<RemoteMicClient | null>(null)
+  const showMicNotice = useCallback((message: string) => {
+    setMicNotice(message)
+    clearTimeout(micNoticeTimer.current)
+    if (message) {
+      micNoticeTimer.current = setTimeout(() => setMicNotice(''), 6500)
+    }
+  }, [])
+  useEffect(() => {
+    const client = new RemoteMicClient({
+      onState: next => {
+        setMicState(next)
+        if (next.phase === 'error' && next.error) {
+          showMicNotice(next.error)
+        } else if (next.phase === 'on') {
+          showMicNotice('')
+        }
+      },
+      onLevel: level => {
+        micBtnRef.current?.style.setProperty('--mic-level', String(level))
+      }
+    })
+    micClientRef.current = client
+    const onUnload = () => client.stop()
+    window.addEventListener('beforeunload', onUnload)
+    return () => {
+      window.removeEventListener('beforeunload', onUnload)
+      clearTimeout(micNoticeTimer.current)
+      client.dispose()
+      micClientRef.current = null
+    }
+  }, [showMicNotice])
+  useEffect(() => {
+    if (snapshot?.mic?.available && !snapshot.mic.error && micState.phase === 'error' && micState.code === 'no_virtual_device') {
+      setMicState(prev => prev.phase === 'error' && prev.code === 'no_virtual_device'
+        ? { ...prev, phase: 'off', error: null, code: null }
+        : prev)
+      showMicNotice('')
+    }
+  }, [snapshot?.mic?.available, snapshot?.mic?.error, micState.phase, micState.code, showMicNotice])
   const mountedAt = useRef(Date.now())
   const [full, setFull] = useState(Boolean(document.fullscreenElement))
   const [motionPref, setMotionPref] = useState<MotionPref>(() => readMotionPref())
@@ -464,7 +531,10 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!access?.paired) return
+    if (!access?.paired) {
+      micClientRef.current?.stop()
+      return
+    }
     const stream = new EventSource('/api/events')
     const touch = () => { setLast(Date.now()); setNow(Date.now()) }
     let stopped = false
@@ -640,6 +710,30 @@ function App() {
     }[selected.type])
 
   const mode: DeckMode = snapshot?.mode ?? access.mode ?? 'adb'
+  const showMic = mode === 'adb' || new URLSearchParams(location.search).get('mic') === '1'
+  const serverMic = snapshot?.mic
+  const micServerUnavailable = Boolean(serverMic && (!serverMic.supported || !serverMic.available))
+  const micOn = micState.phase === 'on'
+  const micBusy = micState.phase === 'connecting' || micState.phase === 'reconnecting'
+  const micVisualState: 'on' | 'connecting' | 'reconnecting' | 'error' | 'unavailable' | 'off' =
+    micState.phase === 'on' ? 'on'
+      : micState.phase === 'connecting' ? 'connecting'
+      : micState.phase === 'reconnecting' ? 'reconnecting'
+      : micState.phase === 'error' || Boolean(serverMic?.error) ? 'error'
+      : micServerUnavailable ? 'unavailable'
+      : 'off'
+  const micAriaLabel =
+    micOn ? `关闭副屏麦克风（当前输出至 ${micState.deviceName ?? serverMic?.deviceName ?? '虚拟麦克风'}）`
+      : micBusy ? '正在连接副屏麦克风，点击取消'
+      : micServerUnavailable ? '副屏麦克风未就绪，点击重试或查看安装指引'
+      : '开启副屏麦克风'
+  const handleMicToggle = () => {
+    if (offline) {
+      showMicNotice('当前与 Mac 处于离线状态，恢复连接后再开启麦克风')
+      return
+    }
+    void micClientRef.current?.toggle()
+  }
   return <main className={`deck ${privacy ? 'private' : ''} ${offline ? 'offline' : ''} ${ambient ? 'ambient' : ''}`}
     data-mode={mode}
     onPointerDown={() => { activity.current = Date.now() }} onKeyDown={() => { activity.current = Date.now() }}
@@ -714,6 +808,33 @@ function App() {
             </div>
           }) : <span className="quota-empty">剩余额度 —</span>}
         </button>
+
+        {showMic && (
+          <button
+            ref={micBtnRef}
+            type="button"
+            className={`mic-capsule ${micVisualState}`}
+            data-mic-state={micVisualState}
+            aria-pressed={micOn || micBusy}
+            aria-label={micAriaLabel}
+            title={micAriaLabel}
+            onClick={handleMicToggle}
+          >
+            <MicIcon active={micOn} />
+            {micOn || micBusy ? (
+              <span className="mic-bars" aria-hidden="true">
+                <i className="mic-bar b1" />
+                <i className="mic-bar b2" />
+                <i className="mic-bar b3" />
+              </span>
+            ) : (
+              <span className="mic-label">MIC</span>
+            )}
+            {(micVisualState === 'unavailable' || micVisualState === 'error') && (
+              <i className="mic-warn-dot" aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         <div className="util-segment" role="group" aria-label="显示控制">
           <button
@@ -1004,6 +1125,19 @@ function App() {
         )}
       </aside>
     </div>
+    {micNotice && (
+      <button
+        type="button"
+        className="mic-notice"
+        role="status"
+        aria-label="关闭麦克风提示"
+        onClick={() => showMicNotice('')}
+      >
+        <i className="led needs" aria-hidden="true" />
+        <span>{micNotice}</span>
+        <small className="mic-notice-dismiss">轻触关闭</small>
+      </button>
+    )}
     {toast && <div className="toast" role="status">{toast}</div>}
   </main>
 }

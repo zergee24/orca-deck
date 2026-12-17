@@ -1,4 +1,4 @@
-const SHELL = 'orca-deck-shell-v3'
+const SHELL = 'orca-deck-shell-v4'
 const allowed = path => /^\/(?:|index\.html|manifest\.webmanifest|icon-(192|512)\.png|assets\/[\w-]+\.(js|css))$/.test(path)
 self.addEventListener('install', event => {
   event.waitUntil(

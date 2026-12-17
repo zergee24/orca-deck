@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { chromium } from 'playwright-core'
 import { Access } from '../server/access.ts'
 import { Deck } from '../server/deck.ts'
 import { Web } from '../server/http.ts'
+import { MicBridge } from '../server/mic.ts'
 import { TelemetrySampler } from '../server/telemetry.ts'
 import { bot, stub, worktree } from './fixtures.ts'
 
@@ -61,15 +62,40 @@ const mocked = stub([bot, active, fault, waitBot, unread, empty], [
   }
 })
 const access = new Access(directory)
+const micDevicesFile = join(directory, 'mic-devices.json')
+writeFileSync(micDevicesFile, JSON.stringify([
+  { id: 1, uid: 'bh2ch', name: 'BlackHole 2ch', outputChannels: 2, inputChannels: 2, sampleRate: 48000, isVirtual: true }
+]))
+const mockMicBin = join(directory, 'mock-mic-sink.mjs')
+writeFileSync(mockMicBin, `#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+if (process.argv.includes('--list-devices')) {
+  process.stdout.write(readFileSync(${JSON.stringify(micDevicesFile)}, 'utf8') + '\\n');
+  process.exit(0);
+}
+process.stdin.resume();
+process.stdin.on('end', () => process.exit(0));
+process.on('SIGTERM', () => process.exit(0));
+`, 'utf8')
+chmodSync(mockMicBin, 0o700)
 const deck = new Deck(mocked.cli, directory, () => web.broadcast(), undefined, undefined, new TelemetrySampler({ codexDirs: [], agyDirs: [], claudeDirs: [] }))
-const web = new Web(deck, access, join(process.cwd(), 'dist'), join(directory, 'unused-ca.crt'))
+const mic = new MicBridge({
+  configDir: directory,
+  platform: 'darwin',
+  env: { ORCA_DECK_AUDIO_SINK_BIN: mockMicBin },
+  onStatusChange: () => web.broadcast(),
+  sinkExitTimeoutMs: 400
+})
+const web = new Web(deck, access, join(process.cwd(), 'dist'), join(directory, 'unused-ca.crt'), 'adb', mic)
 let origin = ''
 const server = createServer((req, res) => void web.handle({ channel: 'usb', origin }, req, res))
+server.on('upgrade', (req, socket, head) => web.handleUpgrade({ channel: 'usb', origin }, req, socket, head))
 const browser = await chromium.launch({
   executablePath: process.env.DECK_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   headless: true
 })
 try {
+  await mic.refreshDevices(true)
   await deck.tick()
   // Seed realistic active telemetry for top-bar speed capsule & Telemetry inspector assertions
   deck.snapshot.telemetry = {
@@ -97,11 +123,38 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   await page.addInitScript(() => {
     let wakeRequests = 0
+    let stoppedMicTracks = 0
     Object.defineProperty(window, 'wakeRequests', { get: () => wakeRequests })
+    Object.defineProperty(window, 'stoppedMicTracks', { get: () => stoppedMicTracks })
     Object.defineProperty(navigator, 'wakeLock', { value: { request: async () => {
       if (++wakeRequests === 1) throw new Error('first request refused')
       return Object.assign(new EventTarget(), { released: false, release: async () => {} })
     } } })
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          const synthCtx = new AudioContext({ sampleRate: 48000 })
+          const osc = synthCtx.createOscillator()
+          const gain = synthCtx.createGain()
+          osc.frequency.value = 440
+          gain.gain.value = 0.25
+          const dest = synthCtx.createMediaStreamDestination()
+          osc.connect(gain)
+          gain.connect(dest)
+          osc.start()
+          for (const track of dest.stream.getAudioTracks()) {
+            const origStop = track.stop.bind(track)
+            track.stop = () => {
+              stoppedMicTracks++
+              origStop()
+              void synthCtx.close().catch(() => {})
+            }
+          }
+          return dest.stream
+        }
+      }
+    })
   })
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -135,6 +188,7 @@ try {
     const kpi = rect('.kpi-capsule')
     const speed = rect('.speed-capsule')
     const quota = rect('.quota-mini')
+    const micBtn = rect('.mic-capsule')
     const util = rect('.util-segment')
     const clock = rect('.clock')
     const inspector = rect('.inspector')
@@ -150,8 +204,9 @@ try {
       seamDeltaKpi: Math.abs(kpi.right - thirdTile.right),
       seamDeltaQuota: Math.abs(quota.left - inspector.left),
       speedClear: speed.left >= brand.right + 4 && speed.right <= kpi.left - 4,
-      topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(util.height)],
-      topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.util-segment')],
+      micClear: micBtn.left >= quota.right + 4 && micBtn.right <= util.left - 4,
+      topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(micBtn.height), Math.round(util.height)],
+      topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.mic-capsule'), rad('.util-segment')],
       shellRadii: [rad('.bot-tile'), rad('.inspector'), rad('.needs-panel'), rad('.auto-bar')],
       needsOuterRad: rad('.needs-panel'),
       needsInnerRad: rad('.needs-tile'),
@@ -162,6 +217,7 @@ try {
   assert(hig1280.leftDeltaTile <= 1 && hig1280.leftDeltaTitle <= 1 && hig1280.leftDeltaAuto <= 1)
   assert(hig1280.rightDeltaClock <= 1 && hig1280.seamDeltaKpi <= 1 && hig1280.seamDeltaQuota <= 1)
   assert.equal(hig1280.speedClear, true)
+  assert.equal(hig1280.micClear, true)
   assert.equal(new Set(hig1280.topHeights).size, 1)
   assert.equal(new Set(hig1280.topRadii).size, 1)
   assert.equal(new Set(hig1280.shellRadii).size, 1)
@@ -785,6 +841,7 @@ try {
     const kpi = rect('.kpi-capsule')
     const speed = rect('.speed-capsule')
     const quota = rect('.quota-mini')
+    const micBtn = rect('.mic-capsule')
     const util = rect('.util-segment')
     const clock = rect('.clock')
     const inspector = rect('.inspector')
@@ -802,8 +859,9 @@ try {
       seamDeltaQuota: Math.abs(quota.left - inspector.left),
       pagerRightDelta: Math.abs(pager.right - thirdTile.right),
       speedClear: speed.left >= brand.right + 8 && speed.right <= kpi.left - 8,
-      topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(util.height)],
-      topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.util-segment')],
+      micClear: micBtn.left >= quota.right + 4 && micBtn.right <= util.left - 4,
+      topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(micBtn.height), Math.round(util.height)],
+      topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.mic-capsule'), rad('.util-segment')],
       wallHeights: [Math.round(standalone.height), Math.round(pager.height)],
       wallRadii: [rad('.standalone-btn'), rad('.wall-pager')],
       shellRadii: [rad('.bot-tile'), rad('.inspector'), rad('.needs-panel'), rad('.auto-bar')],
@@ -816,6 +874,7 @@ try {
   assert(higY900.rightDeltaClock <= 0.1 && higY900.seamDeltaKpi <= 0.1 && higY900.seamDeltaQuota <= 0.1 && higY900.pagerRightDelta <= 0.1, JSON.stringify(higY900))
   console.log(`Y900 HIG 4 vertical lines: ${higY900.lines.map(n => n.toFixed(1) + 'px').join(' / ')} (max delta=${Math.max(higY900.leftDeltaTile, higY900.seamDeltaKpi, higY900.seamDeltaQuota, higY900.rightDeltaClock).toFixed(1)}px)`)
   assert.equal(higY900.speedClear, true, JSON.stringify(higY900))
+  assert.equal(higY900.micClear, true, JSON.stringify(higY900))
   assert.equal(new Set(higY900.topHeights).size, 1)
   assert.equal(higY900.topHeights[0], 52)
   assert.equal(new Set(higY900.topRadii).size, 1)
@@ -1078,6 +1137,35 @@ try {
   await page.locator('.kpi.error b').filter({ hasText: '1' }).waitFor()
   assert(await card(fault.name).evaluate(el => el.classList.contains('error')))
 
+  // Verify Remote Mic capsule toggle (OFF -> ON with live 3-bar wave + zero width jump -> OFF releasing track) & unavailable notice
+  assert.equal(await page.locator('.mic-capsule').getAttribute('data-mic-state'), 'off')
+  const micWidthOff = (await page.locator('.mic-capsule').boundingBox())!.width
+  await page.locator('.mic-capsule').click()
+  await page.locator('.mic-capsule[data-mic-state="on"]').waitFor()
+  assert.equal(await page.locator('.mic-capsule .mic-bar').count(), 3)
+  const micWidthOn = (await page.locator('.mic-capsule').boundingBox())!.width
+  assert(Math.abs(micWidthOn - micWidthOff) <= 1, `mic width shifted: off=${micWidthOff}, on=${micWidthOn}`)
+  assert.equal(mic.status().active, true)
+  await page.locator('.mic-capsule').click()
+  await page.locator('.mic-capsule[data-mic-state="off"]').waitFor()
+  assert(await page.evaluate(() => Number(Reflect.get(window, 'stoppedMicTracks'))) >= 1)
+  // Simulate BlackHole 2ch absent -> amber unavailable state & dismissible notice on click
+  writeFileSync(micDevicesFile, JSON.stringify([]))
+  await mic.refreshDevices(true)
+  await page.locator('.mic-capsule[data-mic-state="unavailable"]').waitFor()
+  assert.equal(await page.locator('.mic-capsule .mic-warn-dot').count(), 1)
+  await page.locator('.mic-capsule').click()
+  await page.locator('.mic-notice').waitFor()
+  assert.match((await page.locator('.mic-notice').textContent()) ?? '', /BlackHole 2ch/)
+  await page.locator('.mic-notice').click()
+  await page.locator('.mic-notice').waitFor({ state: 'detached' })
+  // Restore BlackHole 2ch before compact viewport checks
+  writeFileSync(micDevicesFile, JSON.stringify([
+    { id: 1, uid: 'bh2ch', name: 'BlackHole 2ch', outputChannels: 2, inputChannels: 2, sampleRate: 48000, isVirtual: true }
+  ]))
+  await mic.refreshDevices(true)
+  await page.locator('.mic-capsule[data-mic-state="off"]').waitFor()
+
   // Compact landscape verification for iPlay 40 (1143×686 @ 280dpi & 1000×600 @ 320dpi)
   const verifyCompactViewport = async (width: number, height: number) => {
     await page.setViewportSize({ width, height })
@@ -1094,6 +1182,7 @@ try {
       const speed = rect('.speed-capsule')
       const kpi = rect('.kpi-capsule')
       const quota = rect('.quota-mini')
+      const micBtn = rect('.mic-capsule')
       const util = rect('.util-segment')
       const clock = rect('.clock')
       const inspector = rect('.inspector')
@@ -1116,10 +1205,11 @@ try {
         tileOverflow: tileClipped,
         tilesAboveAuto: maxTileBottom <= autoBar.top + 1,
         autoInside: autoBar.bottom <= h + 1,
-        topSingleRow: Math.abs(speed.top - kpi.top) <= 1 && Math.abs(kpi.top - quota.top) <= 1 && Math.abs(kpi.top - util.top) <= 1 && Math.abs(kpi.top - clock.top) <= 1,
+        topSingleRow: Math.abs(speed.top - kpi.top) <= 1 && Math.abs(kpi.top - quota.top) <= 1 && Math.abs(kpi.top - micBtn.top) <= 1 && Math.abs(kpi.top - util.top) <= 1 && Math.abs(kpi.top - clock.top) <= 1,
         speedClear: speed.left >= brand.right + 4 && speed.right <= kpi.left - 4,
-        topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(util.height)],
-        topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.util-segment')],
+        micClear: micBtn.left >= quota.right + 4 && micBtn.right <= util.left - 4,
+        topHeights: [Math.round(speed.height), Math.round(kpi.height), Math.round(quota.height), Math.round(micBtn.height), Math.round(util.height)],
+        topRadii: [rad('.speed-capsule'), rad('.kpi-capsule'), rad('.quota-mini'), rad('.mic-capsule'), rad('.util-segment')],
         wallHeights: [Math.round(standalone.height), Math.round(pager.height)],
         wallRadii: [rad('.standalone-btn'), rad('.wall-pager')],
         rightAlign: Math.abs(clock.right - inspector.right) <= 1 && Math.abs(quota.left - inspector.left) <= 1,
@@ -1137,6 +1227,7 @@ try {
     assert.equal(standbyCheck.autoInside, true)
     assert.equal(standbyCheck.topSingleRow, true)
     assert.equal(standbyCheck.speedClear, true, `${width}x${height} speed capsule overlap`)
+    assert.equal(standbyCheck.micClear, true, `${width}x${height} mic capsule overlap`)
     assert.equal(new Set(standbyCheck.topHeights).size, 1)
     assert.equal(new Set(standbyCheck.topRadii).size, 1)
     assert.equal(new Set(standbyCheck.wallHeights).size, 1)
@@ -1251,6 +1342,10 @@ try {
     await browserPage.goto(directUrl)
     await browserPage.locator('main.deck[data-mode="browser"]').waitFor()
     assert.equal(browserPage.url(), `${browserOrigin}/`)
+    assert.equal(await browserPage.locator('.mic-capsule').count(), 0)
+    await browserPage.goto(`${browserOrigin}/?mic=1`)
+    await browserPage.locator('main.deck[data-mode="browser"]').waitFor()
+    assert.equal(await browserPage.locator('.mic-capsule').count(), 1)
     const replayStatus = await browserPage.evaluate(async url => (await fetch(url, { redirect: 'manual' })).status, directUrl)
     assert.equal(replayStatus, 401)
   } finally {
@@ -1261,8 +1356,9 @@ try {
 
   assert.equal(mocked.captured().calls, 0)
   assert.deepEqual(errors, [])
-  console.log('Chrome 1280×800、Y900 1536×1024 与 iPlay 40 (1143×686 & 1000×600) 零溢出、Apple 同心圆角与对齐、48px 触区、全卡状态着色、右栏大字号、滑动翻页与防误触、主色 KPI、灯点与聚焦顺序、未读标记、Wake Lock focus、45s 回位、改字、IME、断线、本机浏览器模式直开与无真实发送通过')
+  console.log('Chrome 1280×800、Y900 1536×1024 与 iPlay 40 (1143×686 & 1000×600) 零溢出、Apple 同心圆角与对齐、48px 触区、顶栏 MIC 胶囊与 WS 音频流切换、全卡状态着色、右栏大字号、滑动翻页与防误触、主色 KPI、灯点与聚焦顺序、未读标记、Wake Lock focus、45s 回位、改字、IME、断线、本机浏览器模式直开与无真实发送通过')
 } finally {
+  await mic.stop()
   await browser.close()
   server.closeAllConnections()
   await new Promise<void>(resolve => server.close(() => resolve()))

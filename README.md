@@ -201,6 +201,30 @@ adb -s <DEVICE_SERIAL> reverse --remove tcp:3722
 
 ---
 
+## 副屏麦克风（Remote Mic）
+
+在无物理麦克风的 Mac（例如 Mac mini / Mac Studio）上，可借助桌面旁的 Android 平板副屏（或浏览器传入 `?mic=1`）充当低延迟远场麦克风，通过官方签名的 **BlackHole 2ch** 虚拟音频设备注入 macOS 标准 CoreAudio 输入，供语音输入或语音控制软件直接识别：
+
+- **零第三方 npm 依赖**：服务端内置纯 TypeScript RFC 6455 WebSocket（`/api/mic/stream`）与原生 Swift CoreAudio 音频桥（`native/orca-deck-audio-sink.swift`，首次按需自动使用 `swiftc -O` 编译缓存至 `~/.config/orca-deck/bin/`）。
+- **隐私与零驻留设计**：麦克风默认永远关闭（`OFF`），仅在用户点击顶栏 **MIC 胶囊** 后采集远场语音（启用回声消除、降噪、自动增益）；再次点击关闭后立即释放平板硬件麦克风并退出 Mac 音频桥子进程，空闲时 **0 进程驻留、0 CPU 占用**。
+- **绝不修改默认音频输出**：配置脚本与音频桥仅操作目标虚拟输入设备，不改动你的 DAC、耳机或音箱默认输出设备。
+
+### 启用步骤
+
+1. 在 Mac 安装官方签名开源虚拟声卡 **BlackHole 2ch**：
+   ```sh
+   brew install blackhole-2ch
+   # 或前往官方页面下载安装包：https://existential.audio/blackhole/
+   ```
+2. 检测虚拟麦并将其设为 macOS 默认输入（不改默认输出）：
+   ```sh
+   npm run setup:mic -- --set-default-input
+   ```
+3. 在平板副屏（`adb` 模式自动显示，或 `browser` 模式访问 `http://localhost:3722/?mic=1`）点击顶栏 **MIC** 胶囊即可一键切换长开 / 静音。
+   - 如需指定自定义虚拟设备名，可设置环境变量 `ORCA_DECK_MIC_DEVICE`（默认仅匹配 `BlackHole 2ch` / `BlackHole` 虚拟双工设备）。
+
+---
+
 ## 升级指南
 
 拉取新版本代码后，请同步更新依赖、重新编译前端 `dist/` 并重启服务：

@@ -19,6 +19,7 @@ import {
 import { Deck } from './deck.ts'
 import { checkDistFreshness, formatDistWarning, RUNTIME_DIST_SOURCE_ENTRIES } from './dist-check.ts'
 import { Web } from './http.ts'
+import { MicBridge } from './mic.ts'
 
 export type KeepaliveController = { start(): void; stop(): void }
 
@@ -29,6 +30,7 @@ export type StartDeckServerOptions = {
   rootDir?: string
   distDir?: string
   orca?: Orca
+  mic?: MicBridge
   networkInterfacesFn?: typeof networkInterfaces
   createAdbKeepalive?: (opts: { usbPort: number }) => KeepaliveController
   log?: (line: string) => void
@@ -47,6 +49,7 @@ export type DeckServerHandle = {
   adbStarted: boolean
   access: Access
   deck: Deck
+  mic: MicBridge
   web: Web
   stop: () => Promise<void>
 }
@@ -112,7 +115,14 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
   const access = new Access(directory)
   const deck = new Deck(options.orca ?? new Orca(), directory, () => web.broadcast())
   deck.snapshot.mode = mode
-  const web = new Web(deck, access, distDir, caPath, mode)
+  const mic = options.mic ?? new MicBridge({
+    configDir: directory,
+    rootDir: options.rootDir ?? dirname(distDir),
+    env,
+    onStatusChange: () => web.broadcast(),
+    log
+  })
+  const web = new Web(deck, access, distDir, caPath, mode, mic)
 
   const lanEntry = mode === 'adb' && lan && lanPort !== null
     ? ({ channel: 'lan', origin: `https://${lan}:${lanPort}` } as const)
@@ -171,6 +181,10 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     ? https(tls, (req, res) => void web.handle(lanEntry, req, res))
     : undefined
   const usbServer: HttpServer = http((req, res) => void web.handle(usbEntry, req, res))
+  if (lanServer && lanEntry) {
+    lanServer.on('upgrade', (req, socket, head) => web.handleUpgrade(lanEntry, req, socket, head))
+  }
+  usbServer.on('upgrade', (req, socket, head) => web.handleUpgrade(usbEntry, req, socket, head))
 
   await new Promise<void>((resolveReady, rejectReady) => {
     admin.once('error', rejectReady)
@@ -214,7 +228,10 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
 
   const heartbeat = setInterval(() => web.heartbeat(), 10_000)
   let adbKeepalive: KeepaliveController | undefined
-  if (options.startDeckLoop !== false) deck.start()
+  if (options.startDeckLoop !== false) {
+    deck.start()
+    mic.start()
+  }
   if (mode === 'adb') {
     const makeKeepalive = options.createAdbKeepalive ?? (opts => new AdbKeepalive(opts))
     adbKeepalive = makeKeepalive({ usbPort: boundUsbPort })
@@ -228,6 +245,7 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     adbKeepalive?.stop()
     deck.stop()
     clearInterval(heartbeat)
+    await mic.stop()
     const closes: Promise<void>[] = []
     for (const server of [lanServer, usbServer]) {
       if (!server) continue
@@ -250,6 +268,7 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     adbStarted: Boolean(adbKeepalive),
     access,
     deck,
+    mic,
     web,
     stop
   }

@@ -6,6 +6,7 @@
     "build": "tsc && vite build",
     "start": "node --disable-warning=ExperimentalWarning server/index.ts",
     "setup": "node --disable-warning=ExperimentalWarning server/setup.ts",
+    "setup:mic": "bash scripts/setup-mic.sh",
     "open": "node --disable-warning=ExperimentalWarning server/manage.ts open",
     "manage": "node --disable-warning=ExperimentalWarning server/manage.ts",
     "test:browser": "node tests/browser.ts"
