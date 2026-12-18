@@ -412,6 +412,32 @@ export function isLensPresent(lens: ContextLensSnapshot | null | undefined): len
   return Boolean(lens && lens.enabled && lens.active && lens.matches.length > 0)
 }
 
+export function isSameRightRailSelection(
+  a: RightRailSelection | undefined,
+  b: RightRailSelection
+): boolean {
+  if (!a || a.type !== b.type) return false
+  switch (a.type) {
+    case 'bot':
+      return b.type === 'bot' && a.id === b.id
+    case 'signal':
+      return b.type === 'signal' && a.id === b.id
+    case 'item':
+      return b.type === 'item' && a.number === b.number
+    case 'workItem':
+      return b.type === 'workItem' && a.number === b.number
+    default:
+      return true
+  }
+}
+
+export function toggleRightRailSelection(
+  current: RightRailSelection | undefined,
+  target: RightRailSelection
+): RightRailSelection | undefined {
+  return isSameRightRailSelection(current, target) ? undefined : target
+}
+
 export function resolveRightRailArbitration(input: {
   privacy: boolean
   selection: RightRailSelection | undefined

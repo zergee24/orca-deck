@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -11,6 +11,7 @@ import {
   type ContextSourceKind
 } from '../shared/types.ts'
 import {
+  isGenericOrcaChromeTitle,
   matchContext,
   readOrcaChromeStore,
   type ContextMatchCorpus,
@@ -24,6 +25,7 @@ const execFileAsync = promisify(execFile)
 export const ENTER_DEBOUNCE_MS = 3_000
 export const MIN_DWELL_MS = 20_000
 export const EXIT_GRACE_MS = 10_000
+export const WATCHER_CODESIGN_IDENTIFIER = 'com.orca-deck.context-watcher'
 const WATCHER_EXIT_TIMEOUT_MS = 800
 const ORCA_CHROME_CACHE_MS = 5_000
 const RESTART_BACKOFF_MS = 5_000
@@ -214,6 +216,13 @@ export class ContextLensStateMachine {
         incognito: false
       }
 
+      // If CGWindowList / watcher actually captured a usable window title, never misreport
+      // permissionMissing on the secondary display just because AXIsProcessTrusted() was false.
+      if (this.permissionMissing && incoming.windowTitle && incoming.windowTitle.trim().length > 0 && event.sourceKind !== 'orca-chrome') {
+        this.permissionMissing = false
+        this.setSnapshot({ ...this.snapshot, permissionMissing: false })
+      }
+
       // If identical to already-pending signal, keep existing debounce timer running
       if (this.pendingSignal && this.sameRawSignal(this.pendingSignal, incoming)) {
         return
@@ -298,7 +307,11 @@ export class ContextLensStateMachine {
 
     const orcaChromeData = this.getOrcaChromeData(now)
     let effectiveSignal = this.stableSignal
-    if (effectiveSignal.sourceKind === 'orca-chrome' && !effectiveSignal.windowTitle && !effectiveSignal.url) {
+    if (
+      effectiveSignal.sourceKind === 'orca-chrome'
+      && isGenericOrcaChromeTitle(effectiveSignal.windowTitle)
+      && !effectiveSignal.url
+    ) {
       if (orcaChromeData.activeContext) {
         effectiveSignal = {
           ...effectiveSignal,
@@ -491,7 +504,10 @@ export class ContextLensEngine {
       const sourcePath = join(this.rootDir, 'native', 'orca-deck-context-watcher.swift')
       if (!existsSync(sourcePath)) return null
       const sourceContent = readFileSync(sourcePath)
-      const sourceHash = createHash('sha256').update(sourceContent).digest('hex')
+      const sourceHash = createHash('sha256')
+        .update(`${WATCHER_CODESIGN_IDENTIFIER}\n`)
+        .update(sourceContent)
+        .digest('hex')
 
       const binDir = join(this.configDir, 'bin')
       const binPath = join(binDir, 'orca-deck-context-watcher')
@@ -512,13 +528,30 @@ export class ContextLensEngine {
       mkdirSync(binDir, { recursive: true, mode: 0o700 })
       const tmpPath = `${binPath}.tmp.${process.pid}.${Date.now()}`
       const swiftc = this.env.ORCA_DECK_SWIFTC?.trim() || 'swiftc'
-      await execFileAsync(swiftc, ['-O', sourcePath, '-o', tmpPath], {
-        timeout: 60_000,
-        signal: this.abortController.signal
-      })
-      if (this.stopped) return null
-      chmodSync(tmpPath, 0o700)
-      renameSync(tmpPath, binPath)
+      const codesign = this.env.ORCA_DECK_CODESIGN?.trim() || 'codesign'
+      try {
+        await execFileAsync(swiftc, ['-O', sourcePath, '-o', tmpPath], {
+          timeout: 180_000,
+          signal: this.abortController.signal
+        })
+        if (this.stopped) {
+          try { rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
+          return null
+        }
+        await execFileAsync(codesign, ['--force', '--sign', '-', '--identifier', WATCHER_CODESIGN_IDENTIFIER, tmpPath], {
+          timeout: 30_000,
+          signal: this.abortController.signal
+        })
+        if (this.stopped) {
+          try { rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
+          return null
+        }
+        chmodSync(tmpPath, 0o700)
+        renameSync(tmpPath, binPath)
+      } catch (err) {
+        try { rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
+        throw err
+      }
       writeFileSync(hashPath, sourceHash + '\n', { mode: 0o600 })
       this.binaryPath = binPath
       return binPath

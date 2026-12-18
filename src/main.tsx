@@ -16,7 +16,7 @@ import {
   isSessionStalled, isTelemetryEmpty, MOTION_PREF_KEY, needsStatusKind, nextMotionPref,
   PIXEL_SHIFT_INTERVAL_MS, pixelShiftAt, pickDraft, primaryText, quotaLevel, readMotionPref,
   runningMotionDurations, sessionElapsedMs, sessionSilentMs, signalTabBadge, speedDisplay, store, stored,
-  summarizeFaults, summarizeRunningBot, tightestQuotaWindow, tileStateLabel, tileTone, toolActionSessionLabel,
+  summarizeFaults, summarizeRunningBot, tightestQuotaWindow, tileStateLabel, tileTone, toggleRightRailSelection, toolActionSessionLabel,
   worstQuotaLevel, type AckedErrors, type Draft, type MotionPref, type NeedsStatusKind
 } from './state.ts'
 import { armClickGuard, classifySwipeAxis, consumeSuppressedClick, createClickGuard, dampedDragOffset, isEdgeGesture, resetClickGuard, resolveSwipe, type SwipeAxis } from './swipe.ts'
@@ -653,6 +653,15 @@ function App() {
       }
     }
   }
+  function togglePick(next: Selection, sessions?: Session[]) {
+    const resolved = toggleRightRailSelection(selection, next)
+    if (resolved === undefined) {
+      activity.current = Date.now()
+      setSelection(undefined)
+      return
+    }
+    pick(resolved, sessions)
+  }
   async function focus(target?: string) {
     if (!target || offline || privacy) return
     try { flash((await api('focus', access?.csrf, { target })).message) }
@@ -1090,7 +1099,7 @@ function App() {
                         className="needs-tile"
                         aria-pressed={item?.uid === entry.uid}
                         key={entry.uid}
-                        onClick={() => pick({ type: 'item', number: entry.number })}
+                        onClick={() => togglePick({ type: 'item', number: entry.number })}
                       >
                         <strong className="needs-title sensitive">{entry.title}</strong>
                         <span className="needs-meta sensitive">#{entry.number} · {entry.owner} · {age(now, entry.updatedAt)}</span>
@@ -1425,7 +1434,7 @@ function App() {
                   data-running-count={tone === 'running' ? Math.max(1, botRunCount) : undefined}
                   data-stalled={stalledSilent !== null ? 'true' : undefined}
                   style={tileStyle}
-                  aria-pressed={bot?.id === b.id} key={b.id} onClick={() => pick({ type: 'bot', id: b.id }, b.sessions)}>
+                  aria-pressed={bot?.id === b.id} key={b.id} onClick={() => togglePick({ type: 'bot', id: b.id }, b.sessions)}>
                   <span className="tile-status"><span className="tile-state"><i className="led" /> {tileStateLabel(light, botRunCount, elapsedText)}</span>
                     {stalledSilent !== null
                       ? <span className="stall-pip" data-stall-badge="true">疑似卡顿 · {formatDuration(stalledSilent)}</span>
@@ -1449,7 +1458,7 @@ function App() {
             signals={signals}
             now={now}
             selectedId={selected.type === 'signal' ? selected.id : null}
-            onSelectSignal={id => pick({ type: 'signal', id })}
+            onSelectSignal={id => togglePick({ type: 'signal', id })}
           />
         ) : (
           <WorkItemsStage
@@ -1477,7 +1486,7 @@ function App() {
               setWorkQuery('')
               setWorkLevel('overview')
             }}
-            onSelectItem={num => pick({ type: 'workItem', number: num })}
+            onSelectItem={num => togglePick({ type: 'workItem', number: num })}
             onTogglePin={entry => void togglePin(entry)}
             onRefresh={() => void refreshWorkItems()}
             onClearQuery={() => setWorkQuery('')}
@@ -1544,7 +1553,14 @@ function App() {
             priority={rail.priority}
             cueLens={rail.cueLens}
             hasPendingItems={items.length > 0}
-            onOpenLens={() => pick({ type: 'lens' })}
+            onOpenLens={() => {
+              if (items.length > 0) {
+                pick({ type: 'lens' })
+              } else {
+                activity.current = Date.now()
+                setSelection(undefined)
+              }
+            }}
             onReleaseP1={() => {
               activity.current = Date.now()
               setSelection(undefined)

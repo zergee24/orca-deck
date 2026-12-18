@@ -1,5 +1,5 @@
 {
-  "description": "Sanitized synthetic offline evaluation corpus for Context Lens zero-token matcher (30 samples: 15 positive, 15 negative traps)",
+  "description": "Sanitized synthetic offline evaluation corpus for Context Lens zero-token matcher (36 samples: 18 positive, 18 negative traps, including Chinese no-space continuous titles)",
   "corpus": {
     "workItems": [
       {
@@ -343,6 +343,36 @@
         "priority": 80,
         "metrics": [],
         "alerts": []
+      },
+      {
+        "id": "cloud-device-fleet-health",
+        "group": "集群",
+        "title": "云端设备集群健康",
+        "status": "ok",
+        "effectiveStatus": "ok",
+        "headline": "云端设备在线率 99.4%，无异常告警",
+        "updatedAt": 1760008000000,
+        "staleAfterSec": 3600,
+        "effectiveStaleAfterSec": 3600,
+        "activeDays": "daily",
+        "priority": 85,
+        "metrics": [],
+        "alerts": []
+      },
+      {
+        "id": "cloud-terminal-health",
+        "group": "巡检",
+        "title": "批量云终端采集健康",
+        "status": "warn",
+        "effectiveStatus": "warn",
+        "headline": "28 台云终端就绪，2 台待复检",
+        "updatedAt": 1760008000000,
+        "staleAfterSec": 3600,
+        "effectiveStaleAfterSec": 3600,
+        "activeDays": "daily",
+        "priority": 82,
+        "metrics": [],
+        "alerts": []
       }
     ],
     "knowledge": [
@@ -535,6 +565,39 @@
       "forbiddenLeaks": ["草案 - Lark Docs"]
     },
     {
+      "id": "pos-16-zh-nospace-cloud-device",
+      "expectMatch": true,
+      "expectedIds": ["signal:cloud-device-fleet-health"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "云端设备控制面板 - Google Chrome",
+        "url": null
+      },
+      "forbiddenLeaks": ["云端设备控制面板"]
+    },
+    {
+      "id": "pos-17-zh-nospace-3char-compound",
+      "expectMatch": true,
+      "expectedIds": ["signal:cloud-terminal-health"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "极光云终端控制台 - Google Chrome",
+        "url": null
+      },
+      "forbiddenLeaks": ["极光云终端控制台"]
+    },
+    {
+      "id": "pos-18-zh-nospace-multi-ngram",
+      "expectMatch": true,
+      "expectedIds": ["item:431"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "灰度发布回滚核查面板 - Google Chrome",
+        "url": null
+      },
+      "forbiddenLeaks": ["灰度发布回滚核查面板"]
+    },
+    {
       "id": "neg-01-github-issue-hash-12-trap",
       "expectMatch": false,
       "signal": {
@@ -667,6 +730,33 @@
       "signal": {
         "sourceKind": "lark-doc",
         "windowTitle": "周五团建餐厅备选与交通路线 - 飞书云文档",
+        "url": null
+      }
+    },
+    {
+      "id": "neg-16-zh-stopword-admin-home",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "系统管理首页 - Google Chrome",
+        "url": null
+      }
+    },
+    {
+      "id": "neg-17-zh-stopword-control-center",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "服务平台控制中心列表 - Google Chrome",
+        "url": null
+      }
+    },
+    {
+      "id": "neg-18-zh-stopword-work-page",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "项目工作处理查看页面 - Google Chrome",
         "url": null
       }
     }

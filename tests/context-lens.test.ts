@@ -10,9 +10,11 @@ import {
   ENTER_DEBOUNCE_MS,
   EXIT_GRACE_MS,
   MIN_DWELL_MS,
-  parseWatcherEventLine
+  parseWatcherEventLine,
+  WATCHER_CODESIGN_IDENTIFIER
 } from '../server/context-lens.ts'
 import {
+  isGenericOrcaChromeTitle,
   MATCH_SCORE_THRESHOLD,
   matchContext,
   normalizeUrl,
@@ -20,7 +22,7 @@ import {
   type ContextMatchCorpus,
   type RawContextSignal
 } from '../server/context-matcher.ts'
-import { resolveRightRailArbitration } from '../src/state.ts'
+import { resolveRightRailArbitration, toggleRightRailSelection } from '../src/state.ts'
 import type { ContextLensSnapshot, Item } from '../shared/types.ts'
 
 type CorpusSample = {
@@ -455,4 +457,130 @@ test('resolveRightRailArbitration strictly enforces Privacy > P1 > P2 > P3 > P4 
   assert.equal(pinned.priority, 'P3')
   assert.equal(pinned.effectiveSelection.type, 'lens')
   assert.equal(pinned.activeLens?.sourceApp, 'Google Chrome')
+})
+
+test('Orca Chrome generic window title ("Orca Chrome") hydrates from exploration.sqlite trails/topics and matches related cards', () => {
+  assert.equal(isGenericOrcaChromeTitle('Orca Chrome'), true)
+  assert.equal(isGenericOrcaChromeTitle(''), true)
+  assert.equal(isGenericOrcaChromeTitle('边缘音频桥接采样率抖动排查'), false)
+
+  const dir = mkdtempSync(join(tmpdir(), 'deck-orca-chrome-hydrate-'))
+  try {
+    const dbPath = join(dir, 'exploration.sqlite')
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      CREATE TABLE topics(id INTEGER PRIMARY KEY, title TEXT UNIQUE, intent TEXT, keywords TEXT, updated_at INTEGER);
+      CREATE TABLE trails(id INTEGER PRIMARY KEY, title TEXT, head INTEGER, updated INTEGER);
+      CREATE TABLE trail_steps(id INTEGER PRIMARY KEY, trail INTEGER, title TEXT, url TEXT, summary TEXT);
+    `)
+    db.prepare('INSERT INTO topics(id, title, intent, keywords, updated_at) VALUES (1, ?, ?, ?, ?)').run(
+      '向量检索重排', '提升召回质量', JSON.stringify(['向量检索', '重排', '召回率']), 1760005000000
+    )
+    // Older trail with higher step ID vs newer trail updated later — must prefer trails.updated DESC
+    db.prepare('INSERT INTO trails(id, title, head, updated) VALUES (1, ?, 1, ?)').run('最新活跃探索', 1760009999000)
+    db.prepare('INSERT INTO trails(id, title, head, updated) VALUES (2, ?, 2, ?)').run('历史探索', 1760001000000)
+    db.prepare('INSERT INTO trail_steps(id, trail, title, url, summary) VALUES (1, 1, ?, ?, ?)').run(
+      '向量检索重排召回率评测基准', 'https://papers.example.invalid/retrieval/rerank-eval', '最新活跃路径'
+    )
+    db.prepare('INSERT INTO trail_steps(id, trail, title, url, summary) VALUES (2, 2, ?, ?, ?)').run(
+      '无关历史浏览记录', 'https://unrelated.example.invalid/old', '旧路径'
+    )
+    db.close()
+
+    const loaded = readOrcaChromeStore({ dir })
+    assert.equal(loaded.activeContext?.title, '向量检索重排召回率评测基准')
+
+    // 1) Direct matchContext with generic "Orca Chrome" window title + sqlite knowledge corpus
+    const direct = matchContext(
+      { sourceKind: 'orca-chrome', bundleId: 'com.example.orca-chrome', windowTitle: 'Orca Chrome', url: null },
+      { ...corpusFixture.corpus, knowledge: loaded.knowledge }
+    )
+    assert.ok(direct.matches.length > 0, 'Orca Chrome generic title must match via exploration.sqlite knowledge')
+    assert.ok(direct.matches.some(m => m.id === 'session:bot-core:s-vec' || m.id === 'knowledge:step:1'))
+
+    // 2) StateMachine with generic "Orca Chrome" window title hydrates from readOrcaChromeStore
+    let clock = 200_000
+    const machine = new ContextLensStateMachine({
+      now: () => clock,
+      getCorpus: () => ({ ...corpusFixture.corpus, knowledge: [] }),
+      readOrcaChrome: () => readOrcaChromeStore({ dir })
+    })
+    machine.handleEvent({
+      type: 'context',
+      sourceKind: 'orca-chrome',
+      bundleId: 'com.example.orca-chrome',
+      windowTitle: 'Orca Chrome',
+      url: null
+    }, clock)
+    clock += ENTER_DEBOUNCE_MS
+    machine.evaluate(clock)
+    assert.equal(machine.current().active, true)
+    assert.equal(machine.current().sourceApp, 'Orca Chrome')
+    assert.ok(machine.current().matches.length > 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('permissionMissing clears automatically when CGWindowList delivers real Chrome/Lark window titles', () => {
+  let clock = 300_000
+  const machine = new ContextLensStateMachine({
+    now: () => clock,
+    getCorpus: () => corpusFixture.corpus,
+    readOrcaChrome: () => ({ knowledge: [], activeContext: null })
+  })
+
+  machine.handleEvent({ type: 'permission', accessibility: false }, clock)
+  assert.equal(machine.current().permissionMissing, true)
+
+  machine.handleEvent({
+    type: 'context',
+    sourceKind: 'chrome',
+    bundleId: 'com.google.Chrome',
+    windowTitle: '云端设备控制面板 - Google Chrome',
+    url: null
+  }, clock)
+  assert.equal(machine.current().permissionMissing, false, 'usable window title from CGWindowList must clear false permissionMissing')
+
+  clock += ENTER_DEBOUNCE_MS
+  machine.evaluate(clock)
+  assert.equal(machine.current().active, true)
+  assert.equal(machine.current().matches[0]?.id, 'signal:cloud-device-fleet-health')
+})
+
+test('ContextLensEngine signs compiled watcher binary with fixed identifier com.orca-deck.context-watcher', async () => {
+  assert.equal(WATCHER_CODESIGN_IDENTIFIER, 'com.orca-deck.context-watcher')
+  const dir = mkdtempSync(join(tmpdir(), 'deck-lens-sign-'))
+  try {
+    const fakeSwiftc = join(dir, 'fake-swiftc.sh')
+    const fakeCodesign = join(dir, 'fake-codesign.sh')
+    const signLog = join(dir, 'codesign.args')
+    writeFileSync(fakeSwiftc, `#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\nprintf '#!/bin/sh\\nexit 0\\n' > "$out"\n`, 'utf8')
+    writeFileSync(fakeCodesign, `#!/bin/sh\nprintf '%s\\n' "$@" > "${signLog}"\n`, 'utf8')
+    chmodSync(fakeSwiftc, 0o700)
+    chmodSync(fakeCodesign, 0o700)
+
+    const engine = new ContextLensEngine({
+      configDir: dir,
+      platform: 'darwin',
+      env: { ...process.env, ORCA_DECK_SWIFTC: fakeSwiftc, ORCA_DECK_CODESIGN: fakeCodesign },
+      getCorpus: () => corpusFixture.corpus
+    })
+    const bin = await engine.ensureBinary()
+    assert.ok(bin && bin.endsWith('orca-deck-context-watcher'))
+    const args = readFileSync(signLog, 'utf8').trim().split('\n')
+    assert.ok(args.includes('--identifier'))
+    assert.equal(args[args.indexOf('--identifier') + 1], 'com.orca-deck.context-watcher')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('toggleRightRailSelection deselects repeated clicks on bot, signal, workItem, and item cards', () => {
+  assert.equal(toggleRightRailSelection({ type: 'bot', id: 'b1' }, { type: 'bot', id: 'b1' }), undefined)
+  assert.deepEqual(toggleRightRailSelection({ type: 'bot', id: 'b1' }, { type: 'bot', id: 'b2' }), { type: 'bot', id: 'b2' })
+  assert.equal(toggleRightRailSelection({ type: 'signal', id: 'sig-1' }, { type: 'signal', id: 'sig-1' }), undefined)
+  assert.equal(toggleRightRailSelection({ type: 'workItem', number: 1701 }, { type: 'workItem', number: 1701 }), undefined)
+  assert.equal(toggleRightRailSelection({ type: 'item', number: 1701 }, { type: 'item', number: 1701 }), undefined)
+  assert.deepEqual(toggleRightRailSelection(undefined, { type: 'signal', id: 'sig-1' }), { type: 'signal', id: 'sig-1' })
 })

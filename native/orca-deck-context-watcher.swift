@@ -80,18 +80,13 @@ private func looksLikeChromeIncognitoTitle(_ title: String) -> Bool {
 
 // MARK: - Front Window & Chrome Inspection
 
-private func readAXFocusedWindowTitle(pid: pid_t) -> String? {
-    guard AXIsProcessTrusted() else { return nil }
-    let appElement = AXUIElementCreateApplication(pid)
-    var focusedWindow: CFTypeRef?
-    let err = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedWindow)
-    guard err == .success, let windowRef = focusedWindow else { return nil }
-    // AXUIElement is a CFTypeRef
-    let windowElement = windowRef as! AXUIElement
-    var titleValue: CFTypeRef?
-    let titleErr = AXUIElementCopyAttributeValue(windowElement, kAXTitleAttribute as CFString, &titleValue)
-    guard titleErr == .success, let title = titleValue as? String else { return nil }
-    return title
+private func cgWindowWidth(_ info: [String: Any]) -> Double {
+    if let bounds = info[kCGWindowBounds as String] as? [String: Any] {
+        if let w = bounds["Width"] as? Double { return w }
+        if let w = bounds["Width"] as? CGFloat { return Double(w) }
+        if let w = bounds["Width"] as? NSNumber { return w.doubleValue }
+    }
+    return 0
 }
 
 private func readCGFrontWindowTitle(pid: pid_t) -> String? {
@@ -105,6 +100,8 @@ private func readCGFrontWindowTitle(pid: pid_t) -> String? {
         }
         let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
         if layer != 0 { continue }
+        // Ignore tiny helper overlay windows (e.g. Chrome 66x20 "Window" tooltip/drag host).
+        if cgWindowWidth(info) <= 200 { continue }
         if let name = info[kCGWindowName as String] as? String {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
@@ -115,10 +112,49 @@ private func readCGFrontWindowTitle(pid: pid_t) -> String? {
     return nil
 }
 
-private enum ChromeProbeResult {
+private func canReadAnyCGWindowTitle(preferredPid: pid_t? = nil) -> Bool {
+    if let pid = preferredPid, pid > 0, readCGFrontWindowTitle(pid: pid) != nil {
+        return true
+    }
+    let selfPid = getpid()
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+        return false
+    }
+    for info in infoList {
+        guard let ownerPid = info[kCGWindowOwnerPID as String] as? Int32, ownerPid != selfPid else {
+            continue
+        }
+        let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+        if layer != 0 { continue }
+        if cgWindowWidth(info) <= 200 { continue }
+        if let name = info[kCGWindowName as String] as? String,
+           !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+    }
+    return false
+}
+
+private func readAXFocusedWindowTitle(pid: pid_t) -> String? {
+    guard AXIsProcessTrusted() else { return nil }
+    let appElement = AXUIElementCreateApplication(pid)
+    var focusedWindow: CFTypeRef?
+    let err = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedWindow)
+    guard err == .success, let windowRef = focusedWindow else { return nil }
+    let windowElement = windowRef as! AXUIElement
+    var titleValue: CFTypeRef?
+    let titleErr = AXUIElementCopyAttributeValue(windowElement, kAXTitleAttribute as CFString, &titleValue)
+    guard titleErr == .success, let title = titleValue as? String else { return nil }
+    let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+}
+
+private enum ChromeAppleScriptOutcome {
     case incognito
     case tab(title: String, url: String?)
-    case unavailable
+    case denied
+    case failed
 }
 
 private let chromeAppleScript: NSAppleScript? = {
@@ -135,38 +171,35 @@ private let chromeAppleScript: NSAppleScript? = {
     return NSAppleScript(source: source)
 }()
 
-private func probeFrontChromeTab(pid: pid_t) -> ChromeProbeResult {
-    // Only invoked when Google Chrome is ALREADY frontmost — never wakes a closed browser.
-    if let script = chromeAppleScript {
-        var errorDict: NSDictionary?
-        let result = script.executeAndReturnError(&errorDict)
-        if errorDict == nil, let raw = result.stringValue {
-            if raw == "__INCOGNITO__" {
-                return .incognito
-            }
-            if raw == "__EMPTY__" {
-                return .unavailable
-            }
-            let parts = raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-            let url = parts.first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let title = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            if looksLikeChromeIncognitoTitle(title) {
-                return .incognito
-            }
-            if !url.isEmpty || !title.isEmpty {
-                return .tab(title: title, url: url.isEmpty ? nil : url)
-            }
+private func runChromeAppleScriptEnhancement() -> ChromeAppleScriptOutcome {
+    guard let script = chromeAppleScript else { return .failed }
+    var errorDict: NSDictionary?
+    let result = script.executeAndReturnError(&errorDict)
+    if let err = errorDict {
+        if let code = err[NSAppleScript.errorNumber] as? Int,
+           (code == -1743 || code == -1744) {
+            // Automation permission denied — stop calling AppleScript to avoid prompt/TCC spam.
+            return .denied
         }
+        return .failed
     }
-
-    // Best-effort title fallback when Automation permission is unavailable.
-    if let title = readAXFocusedWindowTitle(pid: pid) ?? readCGFrontWindowTitle(pid: pid) {
-        if looksLikeChromeIncognitoTitle(title) {
-            return .incognito
-        }
-        return .tab(title: title, url: nil)
+    guard let raw = result.stringValue else { return .failed }
+    if raw == "__INCOGNITO__" {
+        return .incognito
     }
-    return .unavailable
+    if raw == "__EMPTY__" {
+        return .failed
+    }
+    let parts = raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+    let url = parts.first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let title = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    if looksLikeChromeIncognitoTitle(title) {
+        return .incognito
+    }
+    if url.isEmpty && title.isEmpty {
+        return .failed
+    }
+    return .tab(title: title, url: url.isEmpty ? nil : url)
 }
 
 // MARK: - Watcher Coordinator
@@ -175,17 +208,24 @@ final class ContextWatcher: NSObject {
     private var axObserver: AXObserver?
     private var observedPid: pid_t = 0
     private var observedWindow: AXUIElement?
-    private var chromeRefreshTimer: Timer?
+    private var frontWindowTimer: Timer?
 
     private var screenLocked = false
-    private var lastAccessibility: Bool?
+    private var lastTitleCaptureAvailable: Bool?
     private var lastEmittedSignature: String = ""
     private var activeBundleId: String = ""
     private var activePid: pid_t = 0
     private var activeTarget: WhitelistTarget?
 
+    // Enhancement cache so we don't re-run NSAppleScript every 1.0s when the tab title is unchanged
+    // or after Automation permission (-1743) is denied.
+    private var chromeAppleScriptDenied = false
+    private var lastChromeCgTitle: String?
+    private var cachedChromeUrl: String?
+    private var cachedChromeIncognito = false
+
     func start() {
-        checkAndEmitPermission()
+        updatePermissionState(preferredPid: nil)
 
         let wsCenter = NSWorkspace.shared.notificationCenter
         wsCenter.addObserver(
@@ -217,24 +257,29 @@ final class ContextWatcher: NSObject {
     }
 
     func stop() {
-        stopChromeTimer()
+        stopFrontWindowTimer()
         detachAXObserver()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
     }
 
-    private func checkAndEmitPermission() {
-        let trusted = AXIsProcessTrusted()
-        if lastAccessibility != trusted {
-            lastAccessibility = trusted
-            emitJSON(PermissionEvent(accessibility: trusted))
+    private func emitPermissionAvailable(_ available: Bool) {
+        if lastTitleCaptureAvailable != available {
+            lastTitleCaptureAvailable = available
+            emitJSON(PermissionEvent(accessibility: available))
         }
+    }
+
+    private func updatePermissionState(preferredPid: pid_t?) {
+        let available = AXIsProcessTrusted() || canReadAnyCGWindowTitle(preferredPid: preferredPid)
+        emitPermissionAvailable(available)
     }
 
     @objc private func handleScreenLocked(_ notification: Notification) {
         screenLocked = true
-        stopChromeTimer()
+        stopFrontWindowTimer()
         detachAXObserver()
+        resetChromeTabCache()
         lastEmittedSignature = "locked"
         emitJSON(LockedEvent(type: "locked"))
     }
@@ -242,8 +287,9 @@ final class ContextWatcher: NSObject {
     @objc private func handleScreenUnlocked(_ notification: Notification) {
         screenLocked = false
         lastEmittedSignature = ""
+        resetChromeTabCache()
         emitJSON(LockedEvent(type: "unlocked"))
-        checkAndEmitPermission()
+        updatePermissionState(preferredPid: nil)
         if let front = NSWorkspace.shared.frontmostApplication {
             handleFrontApplication(front)
         }
@@ -251,11 +297,16 @@ final class ContextWatcher: NSObject {
 
     @objc private func handleAppActivated(_ notification: Notification) {
         guard !screenLocked else { return }
-        checkAndEmitPermission()
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
             return
         }
         handleFrontApplication(app)
+    }
+
+    private func resetChromeTabCache() {
+        lastChromeCgTitle = nil
+        cachedChromeUrl = nil
+        cachedChromeIncognito = false
     }
 
     private func handleFrontApplication(_ app: NSRunningApplication) {
@@ -268,8 +319,9 @@ final class ContextWatcher: NSObject {
         activePid = pid
         activeTarget = target
 
-        stopChromeTimer()
+        stopFrontWindowTimer()
         detachAXObserver()
+        resetChromeTabCache()
 
         guard let target else {
             emitInactive(reason: "other-app")
@@ -278,33 +330,34 @@ final class ContextWatcher: NSObject {
 
         switch target {
         case .orcaChrome:
-            // Zero-permission local DB & optional state file mode.
-            emitContext(sourceKind: "orca-chrome", bundleId: bundleId, windowTitle: "", url: nil)
+            evaluateActiveTarget(allowAppleScript: false)
+            startFrontWindowTimer()
 
         case .chrome:
             attachAXObserver(pid: pid)
-            evaluateActiveTarget()
-            startChromeTimer()
+            evaluateActiveTarget(allowAppleScript: true)
+            startFrontWindowTimer()
 
         case .larkDoc:
             attachAXObserver(pid: pid)
-            evaluateActiveTarget()
+            evaluateActiveTarget(allowAppleScript: false)
+            startFrontWindowTimer()
         }
     }
 
-    private func startChromeTimer() {
-        stopChromeTimer()
-        // Low-frequency fallback verification ONLY while Google Chrome is frontmost,
-        // catching in-window tab switches when AX permission is not yet granted.
-        chromeRefreshTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: true) { [weak self] _ in
-            guard let self, !self.screenLocked, self.activeTarget == .chrome else { return }
-            self.evaluateActiveTarget()
+    private func startFrontWindowTimer() {
+        stopFrontWindowTimer()
+        // Lightweight pure-memory 1.0s CGWindowList scan ONLY while a whitelisted app is frontmost
+        // (0 subprocesses, 0 osascript) — catches in-window browser/doc tab switches without AX.
+        frontWindowTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self, !self.screenLocked, self.activeTarget != nil else { return }
+            self.evaluateActiveTarget(allowAppleScript: false)
         }
     }
 
-    private func stopChromeTimer() {
-        chromeRefreshTimer?.invalidate()
-        chromeRefreshTimer = nil
+    private func stopFrontWindowTimer() {
+        frontWindowTimer?.invalidate()
+        frontWindowTimer = nil
     }
 
     private func detachAXObserver() {
@@ -332,7 +385,7 @@ final class ContextWatcher: NSObject {
             if notifName == (kAXFocusedWindowChangedNotification as String) || notifName == (kAXMainWindowChangedNotification as String) {
                 watcher.rebindWindowTitleObserver()
             }
-            watcher.evaluateActiveTarget()
+            watcher.evaluateActiveTarget(allowAppleScript: true)
         }
         let err = AXObserverCreate(pid, callback, &observer)
         guard err == .success, let observer else { return }
@@ -364,25 +417,86 @@ final class ContextWatcher: NSObject {
         observedWindow = winEl
     }
 
-    fileprivate func evaluateActiveTarget() {
+    fileprivate func evaluateActiveTarget(allowAppleScript: Bool) {
         guard !screenLocked, let target = activeTarget else { return }
 
         switch target {
         case .orcaChrome:
-            emitContext(sourceKind: "orca-chrome", bundleId: activeBundleId, windowTitle: "", url: nil)
+            // Zero-permission local DB & active-context mode; still pass CG title if available.
+            let cgTitle = readCGFrontWindowTitle(pid: activePid) ?? ""
+            emitContext(sourceKind: "orca-chrome", bundleId: activeBundleId, windowTitle: cgTitle, url: nil)
 
         case .chrome:
-            switch probeFrontChromeTab(pid: activePid) {
-            case .incognito:
+            // Primary zero-permission source: CGWindowListCopyWindowInfo (with AX fallback).
+            let primaryTitle = readCGFrontWindowTitle(pid: activePid) ?? readAXFocusedWindowTitle(pid: activePid)
+            let titleChanged = primaryTitle != lastChromeCgTitle
+            lastChromeCgTitle = primaryTitle
+
+            if let t = primaryTitle {
+                emitPermissionAvailable(true)
+                if looksLikeChromeIncognitoTitle(t) {
+                    cachedChromeIncognito = true
+                    cachedChromeUrl = nil
+                    emitInactive(reason: "incognito")
+                    return
+                }
+            }
+
+            // Optional AppleScript enhancement ONLY on activation or tab title change,
+            // and never after Automation permission (-1743) is denied.
+            let shouldEnrich = !chromeAppleScriptDenied && (allowAppleScript || titleChanged || primaryTitle == nil)
+            if shouldEnrich {
+                switch runChromeAppleScriptEnhancement() {
+                case .incognito:
+                    cachedChromeIncognito = true
+                    cachedChromeUrl = nil
+                    emitInactive(reason: "incognito")
+                    return
+                case let .tab(scriptTitle, scriptUrl):
+                    cachedChromeIncognito = false
+                    cachedChromeUrl = scriptUrl
+                    let resolvedTitle = !scriptTitle.isEmpty ? scriptTitle : (primaryTitle ?? "")
+                    if looksLikeChromeIncognitoTitle(resolvedTitle) {
+                        cachedChromeIncognito = true
+                        cachedChromeUrl = nil
+                        emitInactive(reason: "incognito")
+                        return
+                    }
+                    if !resolvedTitle.isEmpty || scriptUrl != nil {
+                        emitPermissionAvailable(true)
+                        emitContext(sourceKind: "chrome", bundleId: activeBundleId, windowTitle: resolvedTitle, url: scriptUrl)
+                        return
+                    }
+                case .denied:
+                    chromeAppleScriptDenied = true
+                    cachedChromeIncognito = false
+                    cachedChromeUrl = nil
+                case .failed:
+                    cachedChromeIncognito = false
+                    cachedChromeUrl = nil
+                }
+            } else if cachedChromeIncognito {
                 emitInactive(reason: "incognito")
-            case let .tab(title, url):
-                emitContext(sourceKind: "chrome", bundleId: activeBundleId, windowTitle: title, url: url)
-            case .unavailable:
+                return
+            }
+
+            // Graceful degradation: ALWAYS emit CGWindowList/AX title even when AppleScript fails/denied.
+            if let resolvedTitle = primaryTitle, !resolvedTitle.isEmpty {
+                emitContext(sourceKind: "chrome", bundleId: activeBundleId, windowTitle: resolvedTitle, url: cachedChromeUrl)
+            } else {
+                updatePermissionState(preferredPid: activePid)
                 emitInactive(reason: "chrome-unavailable")
             }
 
         case .larkDoc:
-            let title = readAXFocusedWindowTitle(pid: activePid) ?? readCGFrontWindowTitle(pid: activePid) ?? ""
+            // Primary zero-permission source: CGWindowListCopyWindowInfo (with AX fallback).
+            let rawTitle = readCGFrontWindowTitle(pid: activePid) ?? readAXFocusedWindowTitle(pid: activePid)
+            guard let title = rawTitle, !title.isEmpty else {
+                updatePermissionState(preferredPid: activePid)
+                emitInactive(reason: "lark-unavailable")
+                return
+            }
+            emitPermissionAvailable(true)
             if isLarkMainWindowTitle(title) {
                 emitInactive(reason: "lark-main-window")
             } else {
@@ -409,7 +523,28 @@ final class ContextWatcher: NSObject {
 // MARK: - Entrypoint
 
 if CommandLine.arguments.contains("--check-permission") {
-    emitJSON(PermissionEvent(accessibility: AXIsProcessTrusted()))
+    let available = AXIsProcessTrusted() || canReadAnyCGWindowTitle()
+    emitJSON(PermissionEvent(accessibility: available))
+    exit(0)
+}
+
+if CommandLine.arguments.contains("--probe-once") {
+    let apps = NSWorkspace.shared.runningApplications
+    for app in apps {
+        guard let bundleId = app.bundleIdentifier,
+              let target = WhitelistTarget.classify(bundleId: bundleId) else {
+            continue
+        }
+        let pid = app.processIdentifier
+        let title = readCGFrontWindowTitle(pid: pid) ?? readAXFocusedWindowTitle(pid: pid) ?? ""
+        let kind: String
+        switch target {
+        case .chrome: kind = "chrome"
+        case .orcaChrome: kind = "orca-chrome"
+        case .larkDoc: kind = "lark-doc"
+        }
+        emitJSON(ContextEvent(sourceKind: kind, bundleId: bundleId, windowTitle: title, url: nil))
+    }
     exit(0)
 }
 

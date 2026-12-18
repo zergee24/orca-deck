@@ -1826,6 +1826,61 @@ try {
   await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
   await page.locator('[data-context-lens="active"]').waitFor()
 
+  // 5b) Clicking an already-selected card (Bot / Signal / WorkItem) deselects back to default view
+  // (P3 Live Second Brain when Context Lens is active, P4 Mac · 值守 when inactive),
+  // while preserving the right-rail `← 返回默认视图` button.
+  await card(active.name).click()
+  await page.locator('.inspector[data-rail-priority="P1"]').waitFor()
+  await page.locator('[data-lens-cue="true"]').waitFor()
+  await card(active.name).click()
+  await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
+  await page.locator('[data-context-lens="active"]').waitFor()
+
+  // Signal card toggle-deselect with active Context Lens + P1 cue click direct switch
+  await page.locator('[data-stage-tab="signals"]').click()
+  await page.locator('[data-signal-id="sig-error"]').waitFor()
+  await page.locator('[data-signal-id="sig-error"]').click()
+  await page.locator('[data-signal-inspector="sig-error"]').waitFor()
+  assert.equal(await page.locator('.inspector').getAttribute('data-rail-priority'), 'P1')
+  assert.match((await page.locator('[data-lens-cue="true"]').textContent()) ?? '', /感知到 Google Chrome · 查看第二大脑/)
+  await page.locator('[data-signal-id="sig-error"]').click()
+  await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
+  await page.locator('[data-context-lens="active"]').waitFor()
+
+  // Clicking P1 cue pill directly switches into LIVE · 第二大脑
+  await page.locator('[data-signal-id="sig-error"]').click()
+  await page.locator('[data-lens-cue="true"]').click()
+  await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
+  await page.locator('[data-context-lens="active"]').waitFor()
+
+  // Signal card toggle-deselect & `← 返回默认视图` when Context Lens is inactive (falls back to P4 Mac · 值守)
+  deck.snapshot.contextLens = emptyContextLensSnapshot()
+  web.broadcast()
+  await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
+  await page.locator('[data-signal-id="sig-error"]').click()
+  await page.locator('[data-p1-release="true"]').waitFor()
+  await page.locator('[data-signal-id="sig-error"]').click()
+  await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
+  await page.locator('[data-signal-id="sig-error"]').click()
+  await page.locator('[data-p1-release="true"]').click()
+  await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
+
+  // WorkItem card toggle-deselect with active Context Lens
+  deck.snapshot.contextLens = sampleLensChrome
+  web.broadcast()
+  await page.locator('[data-context-lens="active"]').waitFor()
+  await page.locator('[data-stage-tab="items"]').click()
+  await page.locator('[data-enter-all-open="true"]').click()
+  await page.locator('[data-work-item-number="1701"] .wi-card-body-btn').waitFor()
+  await page.locator('[data-work-item-number="1701"] .wi-card-body-btn').click()
+  await page.locator('.inspector[data-rail-priority="P1"]').waitFor()
+  await page.locator('[data-work-item-number="1701"] .wi-card-body-btn').click()
+  await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
+  await page.locator('[data-context-lens="active"]').waitFor()
+  await page.locator('[data-wi-back="true"]').click()
+  await page.locator('[data-stage-tab="bots"]').click()
+  await page.locator('.bot-grid').waitFor()
+
   // 6) Privacy mode hides Context Lens cards & cues immediately
   await page.getByRole('button', { name: '隐私' }).click()
   await page.locator('.privacy-shield').waitFor()

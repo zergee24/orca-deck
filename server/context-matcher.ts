@@ -69,6 +69,16 @@ export function sourceAppForKind(kind: ContextSourceKind): ContextSourceApp {
   }
 }
 
+export function isGenericOrcaChromeTitle(title: string | null | undefined): boolean {
+  const trimmed = (title ?? '').trim().toLowerCase()
+  if (!trimmed) return true
+  return trimmed === 'orca chrome'
+    || trimmed === 'orca-chrome'
+    || trimmed === 'new tab'
+    || trimmed === '新标签页'
+    || trimmed === 'untitled'
+}
+
 function truncateText(text: string, maxLen: number): string {
   const clean = text.replace(/\s+/g, ' ').trim()
   if (clean.length <= maxLen) return clean
@@ -294,21 +304,78 @@ const EN_STOPWORDS = new Set([
   'http', 'https', 'www', 'com', 'org', 'net', 'io', 'dev', 'cn', 'html', 'htm', 'php', 'jsp', 'asp',
   'google', 'chrome', 'firefox', 'safari', 'lark', 'feishu', 'github', 'gitlab', 'notion', 'slack', 'zoom',
   'untitled', 'document', 'sheet', 'slide', 'inbox', 'mail', 'chat', 'message', 'messages', 'notification',
-  'today', 'yesterday', 'weekly', 'daily', 'monthly', 'news', 'blog', 'post', 'article', 'video', 'watch', 'feed'
+  'today', 'yesterday', 'weekly', 'daily', 'monthly', 'news', 'blog', 'post', 'article', 'video', 'watch', 'feed',
+  'system', 'systems', 'service', 'services', 'management', 'manager', 'platform', 'center', 'panel', 'admin', 'workspace', 'data'
 ])
 
 const ZH_STOPWORDS = new Set([
-  '首页', '主页', '文档', '云文档', '在线文档', '工作台', '控制台', '管理后台', '管理系统', '管理平台', '管理中心',
-  '系统', '平台', '中心', '服务', '工作', '项目', '任务', '事项', '问题', '需求', '方案', '设计', '开发', '测试',
+  '首页', '主页', '文档', '云文档', '在线文档', '工作台', '控制台', '控制面板', '管理后台', '管理系统', '管理平台', '管理中心', '管理首页', '管理页面', '系统管理',
+  '系统', '管理', '平台', '页面', '中心', '服务', '工作', '处理', '控制', '面板', '后台', '项目', '任务', '事项', '问题', '需求', '方案', '设计', '开发', '测试',
   '列表', '详情', '概览', '总览', '汇总', '统计', '数据', '报表', '记录', '日志', '监控', '告警', '配置', '设置',
   '查看', '编辑', '新建', '创建', '更新', '删除', '搜索', '查询', '全部', '默认', '当前', '最新', '最近', '历史',
-  '进行中', '已完成', '待处理', '未处理', '待确认', '待决策', '今天', '昨天', '本周', '本月', '每日', '定时',
-  '飞书', '浏览器', '无痕', '新标签页', '未命名', '通知', '消息', '聊天', '讨论', '会议', '纪要', '周报', '日报',
+  '进行中', '已完成', '待处理', '未处理', '待确认', '待决策', '已关闭', '待审批', '待审核', '待发布', '已发布',
+  '今天', '昨天', '本周', '本月', '每日', '定时',
+  '飞书', '浏览器', '无痕', '新标签页', '新标签', '未命名', '通知', '消息', '聊天', '讨论', '会议', '纪要', '周报', '日报',
   '我们', '你们', '他们', '以及', '关于', '如何', '使用', '指南', '说明', '介绍', '总结', '分析', '优化', '修复',
-  '支持', '实现', '方案评审', '技术方案', '产品方案'
+  '支持', '实现', '方案评审', '技术方案', '产品方案',
+  '操作', '功能', '状态', '信息', '内容', '账号', '账户', '登录', '注册', '入门', '教程',
+  '服务器', '客户端', '服务端', '管理员', '开发者', '工作区', '测试版', '正式版', '预览版',
+  '管理端', '用户端', '移动端', '桌面端', '仪表盘', '优先级', '工具栏', '侧边栏', '导航栏', '状态栏', '标签页'
 ])
 
-const ZH_CHAR_STOP = new Set(['的', '了', '和', '与', '及', '或', '在', '是', '为', '对', '中', '上', '下', '之', '将', '把', '被', '按', '从', '到', '可', '已', '未', '不', '无', '有', '个', '条', '次', '版', '第', '等'])
+// Strictly grammatical particles/conjunctions — never strip characters that form domain compounds (e.g. 无/中/上/下/可/不/有/版)
+const ZH_CHAR_STOP = new Set(['的', '了', '和', '与', '及', '或', '在', '是', '为', '对', '之', '将', '把', '被', '按', '从', '到', '个', '条', '次', '第', '等'])
+
+function stripCjkEdgeStopwords(rawPhrase: string): string {
+  let phrase = rawPhrase
+  for (let pass = 0; pass < 6 && phrase.length > 0; pass++) {
+    const before = phrase
+    if (ZH_STOPWORDS.has(phrase)) return ''
+    while (phrase.length > 0 && ZH_CHAR_STOP.has(phrase[0])) {
+      phrase = phrase.slice(1)
+    }
+    while (phrase.length > 0 && ZH_CHAR_STOP.has(phrase[phrase.length - 1])) {
+      phrase = phrase.slice(0, -1)
+    }
+    if (ZH_STOPWORDS.has(phrase)) return ''
+    // Strip leading generic stopword (longest first: 4 -> 3 -> 2)
+    for (const len of [4, 3, 2]) {
+      if (phrase.length >= len && ZH_STOPWORDS.has(phrase.slice(0, len))) {
+        phrase = phrase.slice(len)
+        break
+      }
+    }
+    // Strip trailing generic stopword (longest first: 4 -> 3 -> 2)
+    for (const len of [4, 3, 2]) {
+      if (phrase.length >= len && ZH_STOPWORDS.has(phrase.slice(phrase.length - len))) {
+        phrase = phrase.slice(0, phrase.length - len)
+        break
+      }
+    }
+    if (phrase === before) break
+  }
+  if (phrase.length < 2 || ZH_STOPWORDS.has(phrase)) return ''
+  return phrase
+}
+
+function isCleanCjkCompound(phrase: string): boolean {
+  if (phrase.length < 3 || ZH_STOPWORDS.has(phrase)) return false
+  if (phrase.length === 3) {
+    // Require that neither 2-char slice of a 3-char compound is a generic stopword
+    return !ZH_STOPWORDS.has(phrase.slice(0, 2)) && !ZH_STOPWORDS.has(phrase.slice(1, 3))
+  }
+  // For 4+ char phrases, ensure at least 3 chars remain outside generic stopword spans
+  const covered = new Array<boolean>(phrase.length).fill(false)
+  for (let i = 0; i < phrase.length; i++) {
+    for (const len of [4, 3, 2]) {
+      if (i + len <= phrase.length && ZH_STOPWORDS.has(phrase.slice(i, i + len))) {
+        for (let k = i; k < i + len; k++) covered[k] = true
+      }
+    }
+  }
+  const uncovered = covered.filter(c => !c).length
+  return uncovered >= 3
+}
 
 type ExtractedTokens = {
   latin: Set<string>
@@ -421,38 +488,48 @@ function scoreKeywordOverlap(query: ExtractedTokens, target: ExtractedTokens): K
     }
   }
 
-  // 2. Contiguous CJK phrase matches (non-overlapping greedy longest substrings)
+  // 2. Contiguous CJK phrase matches (iterative non-overlapping longest common substrings >= 2 chars)
+  // Extracts all non-overlapping 2-gram, 3-gram, and 4+ char meaningful domain segments
+  // while stripping generic UI/admin stopwords to prevent false positives.
   const matchedPhrases: string[] = []
   let maxCjkPhraseLen = 0
+  let strongCjkHit = false
   for (const qRun of query.cjkRuns) {
     for (const tRun of target.cjkRuns) {
-      // Find longest common substring(s) >= 2 chars
       const m = qRun.length
       const n = tRun.length
-      let bestLen = 0
-      let bestEnd = 0
-      const prev = new Array<number>(n + 1).fill(0)
-      for (let i = 1; i <= m; i++) {
-        let diag = 0
-        for (let j = 1; j <= n; j++) {
-          const temp = prev[j]
-          if (qRun[i - 1] === tRun[j - 1]) {
-            const val = diag + 1
-            prev[j] = val
-            if (val > bestLen) {
-              bestLen = val
-              bestEnd = i
+      const qUsed = new Array<boolean>(m).fill(false)
+      const tUsed = new Array<boolean>(n).fill(false)
+      for (let iter = 0; iter < 6; iter++) {
+        let bestLen = 0
+        let bestQEnd = 0
+        let bestTEnd = 0
+        const prev = new Array<number>(n + 1).fill(0)
+        for (let i = 1; i <= m; i++) {
+          let diag = 0
+          for (let j = 1; j <= n; j++) {
+            const temp = prev[j]
+            if (!qUsed[i - 1] && !tUsed[j - 1] && qRun[i - 1] === tRun[j - 1]) {
+              const val = diag + 1
+              prev[j] = val
+              if (val > bestLen) {
+                bestLen = val
+                bestQEnd = i
+                bestTEnd = j
+              }
+            } else {
+              prev[j] = 0
             }
-          } else {
-            prev[j] = 0
+            diag = temp
           }
-          diag = temp
         }
-      }
-      if (bestLen >= 2) {
-        const sub = qRun.slice(bestEnd - bestLen, bestEnd)
-        if (!ZH_STOPWORDS.has(sub)) {
-          matchedPhrases.push(sub)
+        if (bestLen < 2) break
+        for (let k = bestQEnd - bestLen; k < bestQEnd; k++) qUsed[k] = true
+        for (let k = bestTEnd - bestLen; k < bestTEnd; k++) tUsed[k] = true
+        const rawSub = qRun.slice(bestQEnd - bestLen, bestQEnd)
+        const cleaned = stripCjkEdgeStopwords(rawSub)
+        if (cleaned.length >= 2) {
+          matchedPhrases.push(cleaned)
         }
       }
     }
@@ -466,29 +543,47 @@ function scoreKeywordOverlap(query: ExtractedTokens, target: ExtractedTokens): K
     uniquePhrases.push(phrase)
     if (phrase.length > maxCjkPhraseLen) maxCjkPhraseLen = phrase.length
     distinctHits++
-    if (phrase.length >= 6) score += 68
-    else if (phrase.length === 5) score += 58
-    else if (phrase.length === 4) score += 48
-    else if (phrase.length === 3) score += 32
-    else score += 20
+    if (phrase.length >= 6) {
+      score += 74
+      if (isCleanCjkCompound(phrase)) strongCjkHit = true
+    } else if (phrase.length === 5) {
+      score += 66
+      if (isCleanCjkCompound(phrase)) strongCjkHit = true
+    } else if (phrase.length === 4) {
+      if (isCleanCjkCompound(phrase)) {
+        score += 60
+        strongCjkHit = true
+      } else {
+        score += 42
+      }
+    } else if (phrase.length === 3) {
+      if (isCleanCjkCompound(phrase)) {
+        score += 60
+        strongCjkHit = true
+      } else {
+        score += 32
+      }
+    } else {
+      score += 22
+    }
   }
 
   // 3. Multi-concept corroboration bonus
   if (distinctHits >= 2) {
-    score += 14
+    score += 16
   }
   if (distinctHits >= 3) {
     score += 8
   }
 
-  // 4. Target title coverage bonus (when multiple concepts match and cover >= 50% of target)
+  // 4. Target title coverage bonus (when multiple concepts or strong phrase match and cover >= 50% of target)
   const targetConceptCount = Math.max(1, target.latin.size + target.cjkRuns.length)
-  if ((distinctHits >= 2 || maxCjkPhraseLen >= 4) && distinctHits / targetConceptCount >= 0.5) {
-    score += 12
+  if ((distinctHits >= 2 || strongCjkHit) && distinctHits / targetConceptCount >= 0.5) {
+    score += 10
   }
 
   // 5. Minimum evidence gate: single short generic token must NEVER cross MATCH_SCORE_THRESHOLD
-  const passesGate = distinctHits >= 2 || maxCjkPhraseLen >= 4 || strongLatinHit
+  const passesGate = distinctHits >= 2 || strongCjkHit || strongLatinHit
   if (!passesGate) {
     score = Math.min(score, MATCH_SCORE_THRESHOLD - 10)
   }
@@ -633,17 +728,56 @@ export function readOrcaChromeStore(options: {
       }
     }
 
-    // 3. trail_steps table (real orca-chrome exploration steps)
+    // 3. trail_steps table (real orca-chrome exploration steps; prefer trails.updated order when available)
     if (tables.has('trail_steps')) {
       const cols = getColumns('trail_steps')
       if (cols.has('title')) {
-        const selectParts = [
-          cols.has('id') ? 'id' : 'rowid AS id',
-          'title',
-          cols.has('summary') ? 'summary' : "'' AS summary",
-          cols.has('url') ? 'url' : 'NULL AS url'
-        ]
-        const rows = db.prepare(`SELECT ${selectParts.join(', ')} FROM trail_steps ORDER BY id DESC LIMIT 80`).all() as Array<Record<string, unknown>>
+        const hasTrails = tables.has('trails')
+        const trailCols = hasTrails ? getColumns('trails') : new Set<string>()
+        let rows: Array<Record<string, unknown>>
+        if (hasTrails && trailCols.has('id') && trailCols.has('head') && trailCols.has('updated') && cols.has('trail')) {
+          rows = db.prepare(`
+            SELECT
+              ts.id AS id,
+              ts.title AS title,
+              ${cols.has('summary') ? 'ts.summary' : "''"} AS summary,
+              ${cols.has('url') ? 'ts.url' : 'NULL'} AS url,
+              COALESCE(tr.updated, 0) AS updated_at
+            FROM trail_steps ts
+            LEFT JOIN trails tr ON tr.id = ts.trail
+            ORDER BY COALESCE(tr.updated, 0) DESC, ts.id DESC
+            LIMIT 80
+          `).all() as Array<Record<string, unknown>>
+          // Active context from most recently updated trail's head step
+          if (!activeContext) {
+            const headRow = db.prepare(`
+              SELECT
+                ts.title AS title,
+                ${cols.has('url') ? 'ts.url' : 'NULL'} AS url,
+                tr.updated AS updated_at
+              FROM trails tr
+              JOIN trail_steps ts ON ts.id = tr.head
+              ORDER BY tr.updated DESC
+              LIMIT 1
+            `).get() as Record<string, unknown> | undefined
+            if (headRow) {
+              const latestTitle = typeof headRow.title === 'string' ? headRow.title.trim() : ''
+              const latestUrl = typeof headRow.url === 'string' ? headRow.url.trim() : null
+              const updatedAt = typeof headRow.updated_at === 'number' ? headRow.updated_at : undefined
+              if (latestTitle || latestUrl) {
+                activeContext = { title: latestTitle, url: latestUrl, updatedAt }
+              }
+            }
+          }
+        } else {
+          const selectParts = [
+            cols.has('id') ? 'id' : 'rowid AS id',
+            'title',
+            cols.has('summary') ? 'summary' : "'' AS summary",
+            cols.has('url') ? 'url' : 'NULL AS url'
+          ]
+          rows = db.prepare(`SELECT ${selectParts.join(', ')} FROM trail_steps ORDER BY id DESC LIMIT 80`).all() as Array<Record<string, unknown>>
+        }
         for (const row of rows) {
           const title = typeof row.title === 'string' ? row.title.trim() : ''
           if (!title) continue
@@ -651,7 +785,8 @@ export function readOrcaChromeStore(options: {
             id: `step:${row.id}`,
             title: truncateText(title, 48),
             subtitle: typeof row.summary === 'string' && row.summary.trim() ? truncateText(row.summary, 48) : '深度探索路径',
-            url: typeof row.url === 'string' ? normalizeUrl(row.url) : null
+            url: typeof row.url === 'string' ? normalizeUrl(row.url) : null,
+            updatedAt: typeof row.updated_at === 'number' && row.updated_at > 0 ? row.updated_at : undefined
           })
         }
         // Fallback active context when active-context.json is absent: most recent trail step
@@ -662,6 +797,19 @@ export function readOrcaChromeStore(options: {
           if (latestTitle || latestUrl) {
             activeContext = { title: latestTitle, url: latestUrl }
           }
+        }
+      }
+    }
+
+    // Fallback active context to latest node or topic if trail_steps had none
+    if (!activeContext && knowledge.length > 0) {
+      const freshest = [...knowledge].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
+      if (freshest) {
+        const kwSuffix = freshest.keywords?.length ? ` ${freshest.keywords.slice(0, 6).join(' ')}` : ''
+        activeContext = {
+          title: `${freshest.title}${kwSuffix}`.trim(),
+          url: freshest.url ?? null,
+          updatedAt: freshest.updatedAt
         }
       }
     }
@@ -731,8 +879,8 @@ export function matchContext(signal: RawContextSignal, corpus: ContextMatchCorpu
   // Hard privacy guard: skip incognito windows immediately
   if (signal.incognito) return empty
 
-  const rawTitle = (signal.windowTitle ?? '').trim()
-  const normalizedUrl = normalizeUrl(signal.url)
+  let rawTitle = (signal.windowTitle ?? '').trim()
+  let normalizedUrl = normalizeUrl(signal.url)
 
   // Filter Lark main window (belt-and-suspenders on server side too)
   if (signal.sourceKind === 'lark-doc') {
@@ -740,6 +888,26 @@ export function matchContext(signal: RawContextSignal, corpus: ContextMatchCorpu
     if (!rawTitle || lowerTitle === '飞书' || lowerTitle === 'lark' || lowerTitle === 'feishu') {
       return empty
     }
+  }
+
+  // Orca Chrome's native window title is often just "Orca Chrome".
+  // Never drop it as a generic title — hydrate from the freshest knowledge/reading entry when available.
+  let implicitOrcaChromeEntry: KnowledgeEntry | null = null
+  if (signal.sourceKind === 'orca-chrome' && isGenericOrcaChromeTitle(rawTitle) && !normalizedUrl) {
+    if (corpus.knowledge.length === 0) return empty
+    const ranked = [...corpus.knowledge].sort((a, b) => {
+      const timeDiff = (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+      if (timeDiff !== 0) return timeDiff
+      const rank = (id: string) => (id.startsWith('step:') ? 0 : id.startsWith('node:') ? 1 : 2)
+      return rank(a.id) - rank(b.id)
+    })
+    implicitOrcaChromeEntry = ranked[0] ?? null
+    if (!implicitOrcaChromeEntry) return empty
+    const kwText = implicitOrcaChromeEntry.keywords?.length
+      ? ` ${implicitOrcaChromeEntry.keywords.slice(0, 6).join(' ')}`
+      : ''
+    rawTitle = `${implicitOrcaChromeEntry.title}${kwText}`.trim()
+    normalizedUrl = normalizeUrl(implicitOrcaChromeEntry.url)
   }
 
   // Skip empty context
@@ -976,6 +1144,19 @@ export function matchContext(signal: RawContextSignal, corpus: ContextMatchCorpu
         score: bestScore
       })
     }
+  }
+
+  // If Orca Chrome was hydrated from its freshest reading/topic entry and nothing else scored higher,
+  // still surface that active reading entry as a knowledge card.
+  if (implicitOrcaChromeEntry && !candidates.has(`knowledge:${implicitOrcaChromeEntry.id}`)) {
+    upsert({
+      id: `knowledge:${implicitOrcaChromeEntry.id}`,
+      kind: 'knowledge',
+      title: truncateText(implicitOrcaChromeEntry.title, 48),
+      subtitle: implicitOrcaChromeEntry.subtitle ? truncateText(implicitOrcaChromeEntry.subtitle, 40) : 'Orca Chrome 最近阅读',
+      reason: '最近阅读上下文',
+      score: 82
+    })
   }
 
   const sorted = [...candidates.values()]
