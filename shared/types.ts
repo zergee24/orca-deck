@@ -64,9 +64,176 @@ export type Item = {
 }
 export type Option = { label: string; detail: string; recommended: boolean }
 export type Ask = { text: string; options: Option[]; multi: boolean }
-export type Detail = Item & { context: string; question: string; questionEvent: string; asks: Ask[]; answerable: boolean }
+export type WorkItemStatus = 'needs-you' | 'in-progress' | 'waiting' | 'planned' | 'done' | 'canceled'
+export type WorkItemTag =
+  | 'needs_confirm'
+  | 'needs_decision'
+  | 'blocked'
+  | 'in_progress'
+  | 'waiting_external'
+  | 'unhandled'
+  | 'dispatched'
+  | 'needs_verify'
+  | 'done_today'
+  | 'done'
+
+export const WORK_ITEM_BOARD_TAGS: readonly WorkItemTag[] = [
+  'needs_confirm',
+  'needs_decision',
+  'blocked',
+  'in_progress',
+  'waiting_external',
+  'unhandled',
+  'dispatched',
+  'needs_verify',
+  'done_today'
+] as const
+
+export const WORK_ITEM_OPEN_TAGS: readonly WorkItemTag[] = [
+  'needs_confirm',
+  'needs_decision',
+  'blocked',
+  'in_progress',
+  'waiting_external',
+  'unhandled',
+  'dispatched',
+  'needs_verify'
+] as const
+
+export const workItemTagMeta: Record<WorkItemTag, { label: string; short: string; tone: Light | 'ok' | 'stall' }> = {
+  needs_confirm: { label: '需我确认', short: '需确认', tone: 'needs' },
+  needs_decision: { label: '待决策', short: '待决策', tone: 'needs' },
+  blocked: { label: '执行受阻', short: '受阻', tone: 'error' },
+  in_progress: { label: '处理中', short: '处理中', tone: 'running' },
+  waiting_external: { label: '等待外部条件', short: '等外部', tone: 'waiting' },
+  unhandled: { label: '未处理', short: '未处理', tone: 'idle' },
+  dispatched: { label: '已派发', short: '已派发', tone: 'unread' },
+  needs_verify: { label: '待核实', short: '待核实', tone: 'stall' },
+  done_today: { label: '今日完成', short: '今日完成', tone: 'ok' },
+  done: { label: '已结项', short: '已结项', tone: 'ok' }
+}
+
+export type WorkItemLink = {
+  kind: string
+  ref: string
+  title?: string
+  state?: string
+}
+
+export type WorkItemExecution = {
+  id: string
+  dispatchId?: string
+  title: string
+  state: string
+  agent?: string
+  failed: boolean
+  blocked: boolean
+  active: boolean
+  completed: boolean
+  startedAt: number | null
+  updatedAt: number | null
+  settledAt: number | null
+  summary?: string
+  source: 'link' | 'work' | 'orchestration'
+  runId?: string
+}
+
+export type WorkItemStepProgress = {
+  completed: number
+  total: number
+}
+
+export type WorkItemRecord = {
+  id: string
+  uid: string
+  number: number
+  version: number
+  lastEventId: string
+  title: string
+  botId: string
+  botName: string
+  chatId: string
+  chatTitle: string
+  focus?: string
+  status: WorkItemStatus
+  isOpen: boolean
+  stage: string
+  nextStep: string
+  doneMeans: string
+  description: string
+  closeNote: string
+  hasQuestion: boolean
+  hasDecisionChoices: boolean
+  questionText: string
+  links: WorkItemLink[]
+  tags: WorkItemTag[]
+  executions: WorkItemExecution[]
+  stepProgress: WorkItemStepProgress | null
+  failedCount: number
+  blockedCount: number
+  createdAt: number
+  updatedAt: number
+  closedAt: number | null
+  staleOver24h: boolean
+  pinned: boolean
+}
+
+export type OrchestrationGoal = {
+  id: string
+  objective: string
+  completed: number
+  total: number
+  failedCount: number
+  blockedCount: number
+  runningCount: number
+  updatedAt: number
+  createdAt: number
+  linkedItemNumber: number | null
+  linkedItemUid: string | null
+  linkedItemTitle: string | null
+}
+
+export type WorkItemsSummary = {
+  openCount: number
+  todayCompletedCount: number
+  byTag: Record<WorkItemTag, number>
+}
+
+export type WorkItemsMeta = {
+  syncedAt: number | null
+  refreshing: boolean
+  errors: string[]
+  partial: boolean
+}
+
+export type ItemEventSummary = {
+  id: string
+  kind: string
+  at: number | null
+  text: string
+}
+
+export type Detail = Item & {
+  context: string; question: string; questionEvent: string; asks: Ask[]; answerable: boolean;
+  questionFingerprint?: string;
+  doneMeans?: string;
+  description?: string;
+  closeNote?: string;
+  waitText?: string;
+  chatTitle?: string;
+  createdAt?: number;
+  closedAt?: number | null;
+  links?: WorkItemLink[];
+  events?: ItemEventSummary[];
+}
 export type Answer = { index: number; options: number[] } | { index: number; text: string }
-export type Decision = { version: number; lastEventId: string; questionEvent: string; answers: Answer[] }
+export type Decision = {
+  version: number;
+  lastEventId: string;
+  questionEvent: string;
+  questionFingerprint?: string;
+  answers: Answer[];
+}
 export type DeliveryState = 'sending' | 'delivered' | 'processed' | 'failed' | 'unknown'
 export type Delivery = {
   uid: string; number: number; botId: string; version: number; lastEventId: string; state: DeliveryState; at: number;
@@ -96,6 +263,10 @@ export type Snapshot = {
   telemetry?: Telemetry;
   mode?: DeckMode;
   mic?: MicStatus;
+  workItems?: WorkItemRecord[];
+  workItemsSummary?: WorkItemsSummary;
+  workItemsMeta?: WorkItemsMeta;
+  orchestrationGoals?: OrchestrationGoal[];
 }
 export const stateText: Record<Light, string> = {
   needs: '待拍板', error: '故障', unread: '有更新', running: '运行中', waiting: '等待外部', idle: '空闲', unknown: '状态待核'

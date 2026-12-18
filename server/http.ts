@@ -203,13 +203,46 @@ export class Web {
           fields(input, ['target'])
           return json(res, 200, await this.deck.focus(input.target, valid))
         }
+        if (path === '/api/items/refresh') {
+          fields(input, [])
+          const refreshed = await this.deck.refreshWorkItemsNow()
+          if (!valid()) throw new HttpError(401, '设备已撤销')
+          return json(res, 200, refreshed)
+        }
+        const pin = /^\/api\/items\/([A-Za-z0-9_-]{1,128})\/pin$/.exec(path)
+        if (pin) {
+          fields(input, ['pinned'])
+          if (typeof input.pinned !== 'boolean') throw new HttpError(422, '缺少置顶状态')
+          return json(res, 200, this.deck.setPin(pin[1], input.pinned))
+        }
         const decide = /^\/api\/items\/([1-9]\d{0,14})\/decide$/.exec(path)
         if (decide) {
-          fields(input, ['version', 'lastEventId', 'questionEvent', 'answers'])
-          if (!Number.isSafeInteger(input.version) || typeof input.lastEventId !== 'string' ||
-            typeof input.questionEvent !== 'string' || !Array.isArray(input.answers)) throw new HttpError(422, '缺少题目版本')
-          const result = await this.deck.decide(Number(decide[1]), input as Decision, valid)
-          if ('conflict' in result) return json(res, 409, { error: '原题已有变化，请重新确认', ...result, snapshot: this.snapshotPayload() })
+          fields(input, ['version', 'expectedVersion', 'lastEventId', 'questionEvent', 'questionFingerprint', 'answers'])
+          const resolvedVersion = input.version ?? input.expectedVersion
+          if (!Number.isSafeInteger(resolvedVersion)
+            || (input.version !== undefined && input.expectedVersion !== undefined && input.version !== input.expectedVersion)
+            || typeof input.lastEventId !== 'string'
+            || typeof input.questionEvent !== 'string'
+            || !Array.isArray(input.answers)
+            || (input.questionFingerprint !== undefined && typeof input.questionFingerprint !== 'string')) {
+            throw new HttpError(422, '缺少题目版本')
+          }
+          const decisionPayload: Decision = {
+            version: resolvedVersion,
+            lastEventId: input.lastEventId,
+            questionEvent: input.questionEvent,
+            ...(input.questionFingerprint !== undefined ? { questionFingerprint: input.questionFingerprint } : {}),
+            answers: input.answers
+          }
+          const result = await this.deck.decide(Number(decide[1]), decisionPayload, valid)
+          if ('conflict' in result) {
+            return json(res, 409, {
+              error: 'question_changed',
+              message: '事项问题已更新或已处理，已拦截旧答复，请核对最新内容',
+              ...result,
+              snapshot: this.snapshotPayload()
+            })
+          }
           return json(res, 200, result)
         }
         throw new HttpError(404, '未找到')

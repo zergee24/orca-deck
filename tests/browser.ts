@@ -9,7 +9,8 @@ import { Deck } from '../server/deck.ts'
 import { Web } from '../server/http.ts'
 import { MicBridge } from '../server/mic.ts'
 import { TelemetrySampler } from '../server/telemetry.ts'
-import { bot, stub, worktree } from './fixtures.ts'
+import { aggregateWorkItems } from '../server/items.ts'
+import { bot, chat, item, stub, worktree } from './fixtures.ts'
 
 const directory = mkdtempSync(join(tmpdir(), 'deck-browser-'))
 const at = Date.now()
@@ -1159,12 +1160,246 @@ try {
   assert.match((await page.locator('.mic-notice').textContent()) ?? '', /BlackHole 2ch/)
   await page.locator('.mic-notice').click()
   await page.locator('.mic-notice').waitFor({ state: 'detached' })
-  // Restore BlackHole 2ch before compact viewport checks
+  // Restore BlackHole 2ch before Work Items & compact viewport checks
   writeFileSync(micDevicesFile, JSON.stringify([
     { id: 1, uid: 'bh2ch', name: 'BlackHole 2ch', outputChannels: 2, inputChannels: 2, sampleRate: 48000, isVirtual: true }
   ]))
   await mic.refreshDevices(true)
   await page.locator('.mic-capsule[data-mic-state="off"]').waitFor()
+
+  // Work Items same-slot 2-level board (Status Overview -> Concrete Items), Pin, Independent Briefing & 409 Optimistic Lock
+  const workNow = await page.evaluate(() => Date.now())
+  const syntheticAgg = aggregateWorkItems({
+    rawItems: [
+      {
+        ...item(3, 'needs_you', true),
+        uid: 'test-item',
+        number: 1701,
+        title: '双态合验事项：接口联调与策略拍板',
+        doneMeans: '确认方案并完成全部验证',
+        description: '合成决策背景与影响范围说明',
+        links: [
+          { kind: 'dispatch', ref: 'ctx_b1', title: '首次执行：契约检查', state: 'completed', agent: 'codex', startedAt: workNow - 7_200_000, settledAt: workNow - 5_400_000 },
+          { kind: 'dispatch', ref: 'ctx_b2', title: '二次执行：构建回归', state: 'failed', agent: 'codex', startedAt: workNow - 3_600_000, settledAt: workNow - 1_800_000, reason: '回归断言失败' }
+        ],
+        createdAt: workNow - 10_800_000,
+        updatedAt: workNow - 1_200_000,
+        lastActivityAt: workNow - 1_200_000,
+        closedAt: null
+      },
+      {
+        uid: 'wi-stale',
+        number: 1705,
+        owner: { botId: active.id, name: active.name },
+        title: '超时未更新的等待事项',
+        doneMeans: '等待外部凭据下发后继续验证',
+        description: '超过 24 小时未更新的遗留项',
+        status: 'waiting',
+        chat: { id: chat, title: '主线' },
+        wait: { text: '等待外部审批回执' },
+        links: [],
+        version: 2,
+        lastEventId: 'e2',
+        createdAt: workNow - 40 * 3_600_000,
+        updatedAt: workNow - 28 * 3_600_000,
+        lastActivityAt: workNow - 28 * 3_600_000,
+        closedAt: null
+      },
+      {
+        uid: 'wi-done-today',
+        number: 1706,
+        owner: { botId: active.id, name: active.name },
+        title: '今日已结项事项：缓存清理',
+        doneMeans: '线上核验通过',
+        status: 'done',
+        chat: { id: chat, title: '主线' },
+        links: [],
+        version: 4,
+        lastEventId: 'e4',
+        createdAt: workNow - 6 * 3_600_000,
+        updatedAt: workNow - 1_800_000,
+        lastActivityAt: workNow - 1_800_000,
+        closedAt: workNow - 1_800_000
+      }
+    ],
+    rawRuns: [
+      {
+        id: 'run_e2e_1',
+        objective: '跨端联合回归编排 item:1701',
+        createdAt: workNow - 7_200_000,
+        updatedAt: workNow - 1_200_000,
+        tasks: [
+          { id: 't1', title: '契约检查', status: 'completed', dispatchId: 'ctx_b1', createdAt: workNow - 7_200_000, completedAt: workNow - 5_400_000 },
+          { id: 't2', title: '构建回归', status: 'failed', dispatchId: 'ctx_b2', createdAt: workNow - 3_600_000 }
+        ]
+      }
+    ],
+    now: workNow
+  })
+  deck.snapshot.workItems = syntheticAgg.workItems
+  deck.snapshot.workItemsSummary = syntheticAgg.summary
+  deck.snapshot.orchestrationGoals = syntheticAgg.orchestrationGoals
+  deck.snapshot.workItemsMeta = { syncedAt: workNow, refreshing: false, errors: [], partial: false }
+  web.broadcast()
+
+  // Switch same-slot left stage to「工作事项」(Level 1: Status Overview Board)
+  await page.locator('[data-stage-tab="items"]').click()
+  await page.locator('[data-work-view="overview"]').waitFor()
+  assert.equal(await page.locator('[data-status-card]').count(), 9)
+  assert.equal(await page.locator('[data-work-open-count]').textContent(), '2')
+  assert.equal(await page.locator('[data-work-today-done]').textContent(), '1')
+  // Dual-tagged item #1701 appears in BOTH blocked and needs_decision cards while openCount stays 2
+  assert.equal(await page.locator('[data-status-card="blocked"]').getAttribute('data-status-count'), '1')
+  assert.equal(await page.locator('[data-status-card="needs_decision"]').getAttribute('data-status-count'), '1')
+
+  // Verify Y900 4 HIG vertical lines & 0 overflow in Work Items Level 1
+  const wiY900Lines = async () => page.evaluate(() => {
+    const html = document.documentElement
+    const deckEl = document.querySelector('.deck')!
+    const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect()
+    const brand = rect('.identity')
+    const wallTitle = rect('.wall-title')
+    const stage = rect('.work-stage')
+    const autoBar = rect('.auto-bar')
+    const kpi = rect('.kpi-capsule')
+    const quota = rect('.quota-mini')
+    const clock = rect('.clock')
+    const inspector = rect('.inspector')
+    const minBtn = Math.min(...[...document.querySelectorAll('button')].filter(b => b.offsetHeight).map(b => b.offsetHeight))
+    return {
+      doc: [html.scrollWidth, html.scrollHeight],
+      deck: [deckEl.scrollWidth, deckEl.scrollHeight],
+      minBtn,
+      lines: [brand.left, kpi.right, quota.left, clock.right],
+      maxDelta: Math.max(
+        Math.abs(brand.left - wallTitle.left),
+        Math.abs(brand.left - stage.left),
+        Math.abs(brand.left - autoBar.left),
+        Math.abs(kpi.right - stage.right),
+        Math.abs(quota.left - inspector.left),
+        Math.abs(clock.right - inspector.right)
+      )
+    }
+  })
+  const wiL1 = await wiY900Lines()
+  assert.deepEqual(wiL1.doc, [1536, 1024])
+  assert.deepEqual(wiL1.deck, [1536, 1024])
+  assert(wiL1.minBtn >= 48, `wiL1 minBtn=${wiL1.minBtn}`)
+  assert(wiL1.maxDelta <= 0.1, JSON.stringify(wiL1))
+
+  // Drill down Level 1 -> Level 2 by clicking「待决策」card
+  await page.locator('[data-status-card="needs_decision"]').click()
+  await page.locator('[data-work-view="list"]').waitFor()
+  assert.equal(await page.locator('[data-wi-scope-label="true"]').textContent(), '待决策')
+  assert.equal(await page.locator('[data-work-item-number="1701"]').count(), 1)
+  const wiL2 = await wiY900Lines()
+  assert.deepEqual(wiL2.doc, [1536, 1024])
+  assert(wiL2.minBtn >= 48, `wiL2 minBtn=${wiL2.minBtn}`)
+  assert(wiL2.maxDelta <= 0.1, JSON.stringify(wiL2))
+
+  // Switch to「全部未结」and verify pin toggle persists & floats pinned item to first position
+  await page.locator('[data-rail-tag="all_open"]').click()
+  await page.locator('[data-work-item-number="1705"]').waitFor()
+  assert.equal(await page.locator('[data-work-item-number="1705"] [data-stale-badge="true"]').count(), 1)
+  await page.route('**/api/items/**/pin', async route => {
+    const pinned = Boolean(route.request().postDataJSON().pinned)
+    deck.snapshot.workItems = (deck.snapshot.workItems ?? []).map(w => w.number === 1705 ? { ...w, pinned } : w)
+      .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.updatedAt - a.updatedAt))
+    web.broadcast()
+    await route.fulfill({ json: { uid: 'wi-stale', number: 1705, pinned } })
+  })
+  await page.locator('[data-work-item-number="1705"] .wi-pin-btn').click()
+  await page.locator('[data-work-item-number="1705"][data-pinned="true"]').waitFor()
+  const firstNumAfterPin = await page.locator('.wi-item-card').first().getAttribute('data-work-item-number')
+  assert.equal(firstNumAfterPin, '1705')
+  await page.unroute('**/api/items/**/pin')
+
+  // Click item #1701 -> Right Inspector links with Done means, merged executions, multi-question decision & 409 optimistic lock
+  await page.locator('[data-work-item-number="1701"] .wi-card-body-btn').click()
+  await page.locator('.work-item-inspector').waitFor()
+  assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 工作事项 #1701')
+  assert.equal(await page.locator('.work-item-inspector .wi-exec-row').count(), 2)
+  // Forbidden write buttons must NEVER exist
+  assert.equal(await page.locator('.work-item-inspector').getByRole('button', { name: /追加|催办|暂停|结项|附件/ }).count(), 0)
+
+  // Verify 409 Conflict optimistic lock interception shows amber banner & refreshes latest question without losing draft note
+  await page.unroute('**/api/items/1701/decide')
+  await page.route('**/api/items/1701/decide', async route => {
+    const latestDetail = {
+      uid: 'test-item', number: 1701, botId: bot.id, owner: bot.name, chatId: chat,
+      title: '双态合验事项：接口联调与策略拍板', status: 'needs-you', version: 4,
+      lastEventId: 'e4', questionEvent: 'q4', updatedAt: workNow,
+      context: '最新决策背景（v4）', question: '最新变更后的确认题',
+      asks: [{ text: '确认最新变更后的选项？', options: [{ label: '同意新版', detail: '', recommended: true }], multi: false }],
+      answerable: true
+    }
+    await route.fulfill({
+      status: 409,
+      json: {
+        error: 'question_changed',
+        message: '事项问题已更新或已处理，已拦截旧答复，请核对最新内容',
+        conflict: true,
+        latest: latestDetail
+      }
+    })
+  })
+  await page.locator('.work-item-inspector textarea').first().fill('保留的草稿说明')
+  await page.locator('.work-item-inspector textarea').nth(1).fill('补充理由')
+  await page.getByRole('button', { name: '核对发送正文' }).click()
+  await page.getByRole('button', { name: '确认转交 Bot' }).click()
+  await page.locator('[data-conflict-banner="true"]').waitFor()
+  assert.match((await page.locator('[data-conflict-banner="true"]').textContent()) ?? '', /拦截旧答复.*保留的草稿说明/)
+  await page.getByRole('heading', { name: /确认最新变更后的选项/ }).waitFor()
+  await page.unroute('**/api/items/1701/decide')
+
+  // Return to Level 1 via breadcrumb button, then test keyword search
+  await page.locator('[data-wi-back="true"]').click()
+  await page.locator('[data-work-view="overview"]').waitFor()
+  await page.locator('[data-work-search="true"]').fill('超时未更新')
+  await page.locator('[data-work-view="list"]').waitFor()
+  assert.equal(await page.locator('.wi-item-card').count(), 1)
+  assert.equal(await page.locator('[data-work-item-number="1705"]').count(), 1)
+  await page.locator('[data-wi-back="true"]').click()
+  await page.locator('[data-work-view="overview"]').waitFor()
+
+  // Open independent「工作简报」button -> verify 4 groups, switch dates, click item to inspect, close back to board
+  await page.locator('[data-briefing-btn="true"]').click()
+  await page.locator('[data-work-view="briefing"]').waitFor()
+  assert.equal(await page.locator('[data-briefing-count="completed"]').textContent(), '1')
+  assert.equal(await page.locator('[data-briefing-count="updatedOpen"]').textContent(), '1')
+  assert.equal(await page.locator('[data-briefing-count="carriedOver"]').textContent(), '1')
+  assert.equal(await page.locator('[data-briefing-count="orchestrations"]').textContent(), '1')
+  const wiBrief = await wiY900Lines()
+  assert.deepEqual(wiBrief.doc, [1536, 1024])
+  assert(wiBrief.minBtn >= 48, `wiBrief minBtn=${wiBrief.minBtn}`)
+  assert(wiBrief.maxDelta <= 0.1, JSON.stringify(wiBrief))
+  console.log(`Y900 Work Items HIG 4 vertical lines (L1/L2/Briefing): ${wiL1.lines.map(n => n.toFixed(1) + 'px').join(' / ')} (max delta=${Math.max(wiL1.maxDelta, wiL2.maxDelta, wiBrief.maxDelta).toFixed(1)}px)`)
+
+  await page.locator('[data-briefing-period="yesterday"]').click()
+  assert.equal(await page.locator('[data-briefing-count="completed"]').textContent(), '0')
+  await page.locator('[data-briefing-period="week"]').click()
+  assert.equal(await page.locator('[data-briefing-count="completed"]').textContent(), '1')
+  await page.locator('[data-briefing-item="1706"]').click()
+  assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 工作事项 #1706')
+  await page.locator('[data-briefing-close="true"]').click()
+  await page.locator('[data-work-view="overview"]').waitFor()
+
+  // Verify 1280×800 zero overflow across Work Items L1, L2 & Briefing
+  await page.setViewportSize({ width: 1280, height: 800 })
+  for (const check of [
+    async () => { await page.locator('[data-work-view="overview"]').waitFor() },
+    async () => { await page.locator('[data-enter-all-open="true"]').click(); await page.locator('[data-work-view="list"]').waitFor() },
+    async () => { await page.locator('[data-briefing-btn="true"]').click(); await page.locator('[data-work-view="briefing"]').waitFor() }
+  ]) {
+    await check()
+    const dims = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
+    assert.deepEqual(dims, [1280, 800])
+  }
+  await page.locator('[data-briefing-close="true"]').click()
+  await page.locator('[data-wi-back="true"]').click()
+  await page.locator('[data-stage-tab="bots"]').click()
+  await page.locator('.bot-grid').waitFor()
+  await page.setViewportSize({ width: 1536, height: 1024 })
 
   // Compact landscape verification for iPlay 40 (1143×686 @ 280dpi & 1000×600 @ 320dpi)
   const verifyCompactViewport = async (width: number, height: number) => {
@@ -1314,6 +1549,24 @@ try {
     web.broadcast()
     await page.locator('.needs-panel').waitFor({ state: 'detached' })
     await advance(320)
+
+    // 5) Work Items (Level 1 Overview, Level 2 List & Independent Briefing) zero overflow on compact viewport
+    await page.locator('[data-stage-tab="items"]').click()
+    await page.locator('[data-work-view="overview"]').waitFor()
+    const wiCompactL1 = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
+    assert.deepEqual(wiCompactL1, [width, height], `${width}x${height} work items L1 overflow`)
+    await page.locator('[data-enter-all-open="true"]').click()
+    await page.locator('[data-work-view="list"]').waitFor()
+    const wiCompactL2 = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
+    assert.deepEqual(wiCompactL2, [width, height], `${width}x${height} work items L2 overflow`)
+    await page.locator('[data-briefing-btn="true"]').click()
+    await page.locator('[data-work-view="briefing"]').waitFor()
+    const wiCompactBrief = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
+    assert.deepEqual(wiCompactBrief, [width, height], `${width}x${height} work items briefing overflow`)
+    await page.locator('[data-briefing-close="true"]').click()
+    await page.locator('[data-wi-back="true"]').click()
+    await page.locator('[data-stage-tab="bots"]').click()
+    await page.locator('.bot-grid').waitFor()
   }
   await verifyCompactViewport(1143, 686)
   await verifyCompactViewport(1000, 600)

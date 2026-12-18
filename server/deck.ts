@@ -1,9 +1,11 @@
 import { join } from 'node:path'
+import { summarizeWorkItems } from '../shared/briefing.ts'
 import { compareSessions, emptyTelemetry, eventKey, type Bot, type Decision, type Delivery, type Item, type Snapshot, type Source } from '../shared/types.ts'
 import { makeBody, matches } from '../shared/decision.ts'
 import { AvatarStore, type AvatarFile } from './avatars.ts'
 import { envelope, Orca, type Run } from './cli.ts'
 import { readJson, saveJson } from './files.ts'
+import { aggregateWorkItems, parseTimestamp, type RawOrchestrationRun, type RawWorkEntry } from './items.ts'
 import { automationsFrom, detailFrom, itemFrom, objectId, quotasFrom, rawChat, rows, targetArgs, worktreesFrom, type Target } from './model.ts'
 import { readBotSidebarOrder, sortBotsBySidebarOrder } from './sidebar-order.ts'
 import { TelemetrySampler } from './telemetry.ts'
@@ -34,6 +36,7 @@ export class Deck {
   private cli: Orca
   private notify: () => void
   private storage: string
+  private pinnedStorage: string
   private avatars: AvatarStore
   private readSidebarOrder: () => ReadonlyMap<string, number>
   private telemetry: TelemetrySampler
@@ -45,8 +48,18 @@ export class Deck {
   private lastOtherBotsSig?: string
   private worktreeTargets = new Map<string, Target>()
   private itemTargets = new Map<string, Map<string, Target>>()
+  private workItemTargets = new Map<string, Target>()
   private projected = worktreesFrom({ worktrees: [], truncated: false }, new Map())
   private perBot = new Map<string, Item[]>()
+  private perBotAllItems = new Map<string, any[]>()
+  private perBotWorks = new Map<string, RawWorkEntry[]>()
+  private cachedRuns: RawOrchestrationRun[] = []
+  private pinnedIds = new Set<string>()
+  private lastWorkItemsTry = 0
+  private workItemsRefreshing = false
+  private workItemsErrors: string[] = []
+  private workItemsSyncedAt: number | null = null
+  private workItemsPartial = false
   private botFailures = new Set<string>()
   private changedBots = new Set<string>()
   private lastTry = new Map<Source, number>()
@@ -60,7 +73,11 @@ export class Deck {
   readonly snapshot: Snapshot = {
     bots: [], standalone: [], automations: [], items: [], quota: [], deliveries: [], idle: false,
     sources: Object.fromEntries(Object.keys(intervals).map(key => [key, { at: null, failed: false }])) as Snapshot['sources'],
-    telemetry: emptyTelemetry()
+    telemetry: emptyTelemetry(),
+    workItems: [],
+    workItemsSummary: summarizeWorkItems([]),
+    workItemsMeta: { syncedAt: null, refreshing: false, errors: [], partial: false },
+    orchestrationGoals: []
   }
 
   constructor(
@@ -73,7 +90,14 @@ export class Deck {
   ) {
     this.cli = cli; this.notify = notify; this.avatars = avatars; this.readSidebarOrder = readSidebarOrder; this.telemetry = telemetry
     this.storage = join(dir, 'deliveries.json')
+    this.pinnedStorage = join(dir, 'pinned-items.json')
     this.ledger = readJson<Delivery[]>(this.storage, []).map(d => d.state === 'sending' ? { ...d, state: 'unknown' } : d)
+    const savedPins = readJson<{ pinned?: unknown }>(this.pinnedStorage, { pinned: [] })
+    if (Array.isArray(savedPins?.pinned)) {
+      for (const id of savedPins.pinned) {
+        if (typeof id === 'string' && id.trim()) this.pinnedIds.add(id.trim())
+      }
+    }
     this.snapshot.deliveries = this.ledger
     this.avatars.refresh()
     this.lastAvatarRefresh = Date.now()
@@ -129,6 +153,7 @@ export class Deck {
         this.lastTry.delete('worktrees')
         this.lastTry.delete('bots')
         this.lastTry.delete('items')
+        this.lastWorkItemsTry = 0
       } else if (Date.now() - (this.lastTry.get('bots') ?? 0) >= 2_000) {
         this.lastTry.delete('bots')
       }
@@ -139,6 +164,30 @@ export class Deck {
 
   requestRefresh(sources: readonly Source[] = ['worktrees', 'bots', 'items']) {
     for (const source of sources) this.lastTry.delete(source)
+  }
+
+  private rebuildWorkItems(now = Date.now()) {
+    const targets = new Map<string, Target>()
+    const rawItems = [...this.perBotAllItems.values()].flat()
+    const rawWorks = [...this.perBotWorks.values()].flat()
+    const aggregated = aggregateWorkItems({
+      rawItems,
+      rawWorks,
+      rawRuns: this.cachedRuns,
+      pinnedIds: this.pinnedIds,
+      targets,
+      now
+    })
+    this.workItemTargets = targets
+    this.snapshot.workItems = aggregated.workItems
+    this.snapshot.workItemsSummary = aggregated.summary
+    this.snapshot.orchestrationGoals = aggregated.orchestrationGoals
+    this.snapshot.workItemsMeta = {
+      syncedAt: this.workItemsSyncedAt,
+      refreshing: this.workItemsRefreshing,
+      errors: [...this.workItemsErrors],
+      partial: this.workItemsPartial
+    }
   }
 
   private done(source: Source, partial = false) {
@@ -204,6 +253,10 @@ export class Deck {
           if (source === 'automations' || source === 'quota') this.done(source)
         } catch { this.done(source, true) }
       }
+      const workItemsPeriod = !this.connected ? 300_000 : 60_000
+      if (Date.now() - this.lastWorkItemsTry >= workItemsPeriod) {
+        await this.refreshWorkItems()
+      }
       this.refreshTelemetry()
     } finally { this.busy = false }
   }
@@ -220,9 +273,13 @@ export class Deck {
     const next = sortBotsBySidebarOrder(deduped, this.readSidebarOrder())
     const old = new Map(this.registry.map(bot => [bot.id, bot]))
     const names = new Map(next.map(bot => [bot.id, bot.name]))
+    let removedAny = false
     for (const bot of this.registry) {
       if (names.get(bot.id) === bot.name) continue
+      removedAny = true
       this.perBot.delete(bot.id)
+      this.perBotAllItems.delete(bot.id)
+      this.perBotWorks.delete(bot.id)
       this.itemTargets.delete(bot.id)
       this.botFailures.delete(bot.id)
       this.changedBots.delete(bot.name)
@@ -237,6 +294,7 @@ export class Deck {
       this.changedBots.add(bot.name)
       return { ...bot, sessions: [], slot: index }
     })
+    if (removedAny) this.rebuildWorkItems(Date.now())
   }
 
   private async refreshWorktrees() {
@@ -336,9 +394,211 @@ export class Deck {
     else this.publish()
   }
 
+  private async listBotAllItems(bot: Bot): Promise<any[]> {
+    const collected = new Map<string, any>()
+    const cursors = new Set<string>()
+    let cursor: string | undefined
+    const horizonMs = 14 * 86_400_000
+    const cutoff = Date.now() - horizonMs
+    let page = 0
+    let expectedOpen = 0
+    do {
+      const args = ['bot', 'item', 'list', '--bot', bot.name, '--all', '--limit', '100']
+      const result = await this.cli.read(cursor ? [...args, '--cursor', cursor] : args)
+      if (result.botId && result.botId !== bot.id) throw new Error('Bot 事项归属不匹配')
+      if (result.truncated === true) throw new Error('事项清单被截断')
+      if (page === 0 && result.counts && typeof result.counts === 'object') {
+        const c = result.counts
+        expectedOpen = (Number(c.needs_you ?? c['needs-you']) || 0)
+          + (Number(c.in_progress ?? c['in-progress']) || 0)
+          + (Number(c.waiting) || 0)
+          + (Number(c.planned) || 0)
+      }
+      const list = rows(result.items ?? [])
+      let oldestOnPage = Infinity
+      for (const row of list) {
+        if (!row.uid) continue
+        collected.set(row.uid, row)
+        const ts = parseTimestamp(row.lastActivityAt) ?? parseTimestamp(row.updatedAt) ?? parseTimestamp(row.createdAt) ?? 0
+        if (ts > 0 && ts < oldestOnPage) oldestOnPage = ts
+      }
+      cursor = typeof result.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined
+      page++
+      const openFetched = [...collected.values()].filter(r => !['done', 'canceled', 'cancelled'].includes(String(r.status).toLowerCase())).length
+      const needMoreForOpen = expectedOpen > 0 && openFetched < expectedOpen
+      const needMoreForRecent = oldestOnPage >= cutoff && page < 2
+      if (!cursor || cursors.has(cursor) || page >= 4 || (!needMoreForOpen && !needMoreForRecent)) break
+      cursors.add(cursor)
+    } while (cursor)
+    return [...collected.values()]
+  }
+
+  private async listBotWorks(bot: Bot): Promise<RawWorkEntry[]> {
+    const result = await this.cli.read(['bot', 'work', 'list', '--bot', bot.name])
+    const rawList = Array.isArray(result.items) ? result.items
+      : Array.isArray(result.works) ? result.works
+      : Array.isArray(result.workers) ? result.workers
+      : []
+    return rows(rawList).map(entry => ({
+      botId: bot.id,
+      botName: bot.name,
+      id: typeof entry.id === 'string' ? entry.id : undefined,
+      dispatchId: typeof entry.dispatchId === 'string' ? entry.dispatchId : undefined,
+      title: typeof entry.title === 'string' ? entry.title : undefined,
+      state: typeof entry.state === 'string' ? entry.state : undefined,
+      agent: typeof entry.agent === 'string' ? entry.agent : undefined,
+      startedAt: entry.startedAt,
+      updatedAt: entry.updatedAt,
+      settledAt: entry.settledAt,
+      summary: typeof entry.summary === 'string' ? entry.summary : undefined,
+      reason: typeof entry.reason === 'string' ? entry.reason : undefined
+    }))
+  }
+
+  private async listOrchestrationRuns(): Promise<RawOrchestrationRun[]> {
+    const listRes = await this.cli.read(['orchestration', 'run-list', '--limit', '15', '--full'])
+    const rawRuns = rows(listRes.runs ?? [])
+    const runs: RawOrchestrationRun[] = []
+    const cutoff = Date.now() - 14 * 86_400_000
+    let fetchedTasks = 0
+    for (const r of rawRuns) {
+      const id = typeof r.id === 'string' ? r.id : ''
+      if (!id) continue
+      const createdAt = parseTimestamp(r.created_at ?? r.createdAt)
+      const updatedAt = parseTimestamp(r.updated_at ?? r.updatedAt) ?? createdAt
+      const tasks: RawOrchestrationRun['tasks'] = []
+      if (fetchedTasks < 10 && (!updatedAt || updatedAt >= cutoff)) {
+        fetchedTasks++
+        const taskRes = await this.cli.read(['orchestration', 'task-list', '--run', id])
+        for (const t of rows(taskRes.tasks ?? [])) {
+          const tid = typeof t.id === 'string' ? t.id : ''
+          if (!tid) continue
+          tasks.push({
+            id: tid,
+            title: typeof t.title === 'string' ? t.title : (typeof t.task_title === 'string' ? t.task_title : tid),
+            status: typeof t.status === 'string' ? t.status : 'dispatched',
+            dispatchId: typeof t.dispatchId === 'string' ? t.dispatchId : (typeof t.dispatch_id === 'string' ? t.dispatch_id : undefined),
+            createdAt: parseTimestamp(t.created_at ?? t.createdAt),
+            completedAt: parseTimestamp(t.completed_at ?? t.completedAt),
+            result: typeof t.result === 'string' ? t.result : undefined
+          })
+        }
+      }
+      runs.push({
+        id,
+        objective: typeof r.objective === 'string' ? r.objective : id,
+        createdAt,
+        updatedAt,
+        tasks
+      })
+    }
+    return runs
+  }
+
+  async refreshWorkItems() {
+    if (this.workItemsRefreshing) return
+    this.lastWorkItemsTry = Date.now()
+    this.workItemsRefreshing = true
+    this.snapshot.workItemsMeta = {
+      syncedAt: this.workItemsSyncedAt,
+      refreshing: true,
+      errors: [...this.workItemsErrors],
+      partial: this.workItemsPartial
+    }
+    this.publish()
+
+    const errors: string[] = []
+    let itemsSuccess = false
+    let partial = false
+
+    try {
+      if (!this.registry.length) {
+        errors.push('Bot 清单尚未就绪')
+        partial = true
+      } else {
+        for (const bot of [...this.registry]) {
+          if (!this.registry.includes(bot)) continue
+          try {
+            const list = await this.listBotAllItems(bot)
+            if (this.registry.includes(bot)) {
+              this.perBotAllItems.set(bot.id, list)
+              itemsSuccess = true
+            }
+          } catch {
+            partial = true
+            errors.push(`事项读取异常（${bot.name}）`)
+          }
+          try {
+            const works = await this.listBotWorks(bot)
+            if (this.registry.includes(bot)) {
+              this.perBotWorks.set(bot.id, works)
+            }
+          } catch {
+            partial = true
+            errors.push(`执行记录读取异常（${bot.name}）`)
+          }
+        }
+      }
+
+      try {
+        this.cachedRuns = await this.listOrchestrationRuns()
+      } catch {
+        partial = true
+        errors.push('编排目标读取异常，已保留上次快照')
+      }
+
+      if (itemsSuccess || !partial) {
+        this.workItemsSyncedAt = Date.now()
+      }
+      this.workItemsErrors = errors
+      this.workItemsPartial = partial
+    } finally {
+      this.workItemsRefreshing = false
+      this.rebuildWorkItems(Date.now())
+      this.publish()
+    }
+  }
+
+  async refreshWorkItemsNow() {
+    try {
+      await this.refreshBots()
+    } catch { /* Retain last bot registry on failure */ }
+    try {
+      await this.refreshItems(true)
+    } catch { /* Retain last pending items on failure */ }
+    await this.refreshWorkItems()
+    return {
+      workItemsMeta: this.snapshot.workItemsMeta,
+      workItemsSummary: this.snapshot.workItemsSummary
+    }
+  }
+
+  setPin(idOrNumber: string, pinned: boolean) {
+    const clean = idOrNumber.trim()
+    const target = (this.snapshot.workItems ?? []).find(it => it.uid === clean || String(it.number) === clean)
+      ?? this.snapshot.items.find(it => it.uid === clean || String(it.number) === clean)
+    if (!target) throw new HttpError(404, '当前快照里没有此事项')
+    if (pinned) {
+      this.pinnedIds.add(target.uid)
+    } else {
+      this.pinnedIds.delete(target.uid)
+      this.pinnedIds.delete(String(target.number))
+    }
+    saveJson(this.pinnedStorage, { pinned: [...this.pinnedIds] })
+    this.rebuildWorkItems(Date.now())
+    this.publish()
+    return { uid: target.uid, number: target.number, pinned }
+  }
+
   async detail(number: number) {
-    const listed = this.snapshot.items.find(item => item.number === number)
-    if (!listed) throw new HttpError(404, '当前快照里没有此待办')
+    const listedItem = this.snapshot.items.find(item => item.number === number)
+    const listedWork = (this.snapshot.workItems ?? []).find(item => item.number === number)
+    const listed = listedItem
+      ? { uid: listedItem.uid, botId: listedItem.botId, chatId: listedItem.chatId, focus: listedItem.focus }
+      : listedWork
+        ? { uid: listedWork.uid, botId: listedWork.botId, chatId: listedWork.chatId, focus: listedWork.focus }
+        : undefined
+    if (!listed) throw new HttpError(404, '当前快照里没有此事项')
     const detail = detailFrom(await this.cli.read(['bot', 'item', 'show', String(number)]))
     if (detail.uid !== listed.uid || detail.botId !== listed.botId) throw new HttpError(409, '事项归属已变化')
     return { ...detail, focus: detail.chatId === listed.chatId ? listed.focus : undefined }
@@ -348,7 +608,9 @@ export class Deck {
     if (typeof key !== 'string') throw new HttpError(400, '无效聚焦目标')
     return this.cli.queue.run(async () => {
       if (!valid()) throw new HttpError(401, '设备已撤销')
-      const target = this.worktreeTargets.get(key) ?? [...this.itemTargets.values()].map(map => map.get(key)).find(Boolean)
+      const target = this.worktreeTargets.get(key)
+        ?? [...this.itemTargets.values()].map(map => map.get(key)).find(Boolean)
+        ?? this.workItemTargets.get(key)
       if (!target) throw new HttpError(404, '当前快照里没有此聚焦目标')
       const args = targetArgs(target)
       const wake = await this.cli.system('/usr/bin/caffeinate', ['-u', '-t', '2'])
@@ -369,7 +631,15 @@ export class Deck {
   }
 
   async decide(number: number, decision: Decision, valid: () => boolean) {
-    const listed = this.snapshot.items.find(item => item.number === number)
+    const listedItem = this.snapshot.items.find(item => item.number === number)
+    const listedWork = !listedItem ? (this.snapshot.workItems ?? []).find(item => item.number === number) : undefined
+    const listed = listedItem
+      ?? (listedWork ? {
+        uid: listedWork.uid, number: listedWork.number, botId: listedWork.botId,
+        owner: listedWork.botName, title: listedWork.title, status: listedWork.status,
+        version: listedWork.version, lastEventId: listedWork.lastEventId,
+        chatId: listedWork.chatId, focus: listedWork.focus, updatedAt: listedWork.updatedAt
+      } : undefined)
     if (!listed) throw new HttpError(409, '待办已变化，请刷新后重新确认')
     const key = eventKey(listed)
     if (this.inFlight.has(key)) throw new HttpError(409, '同一版本正在发送')
@@ -409,6 +679,7 @@ export class Deck {
         const final = { ...delivery, ...receipt(run) }
         this.record(final)
         this.changedBots.add(listed.owner)
+        this.lastWorkItemsTry = 0
         return { delivery: final }
       })
     } finally { this.inFlight.delete(key) }

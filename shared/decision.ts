@@ -1,8 +1,42 @@
 import type { Answer, Decision, Detail } from './types.ts'
 
+function fnv1a64Hex(input: string): string {
+  let hash = 0xcbf29ce484222325n
+  const prime = 0x100000001b3n
+  const mask = 0xffffffffffffffffn
+  for (let i = 0; i < input.length; i++) {
+    hash ^= BigInt(input.charCodeAt(i))
+    hash = (hash * prime) & mask
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
+export function computeQuestionFingerprint(
+  item: Pick<Detail, 'status' | 'questionEvent' | 'question' | 'asks'>
+): string {
+  const payload = JSON.stringify({
+    s: item.status,
+    e: item.questionEvent,
+    q: item.question,
+    a: item.asks.map(ask => ({
+      t: ask.text,
+      m: ask.multi,
+      o: ask.options.map(opt => [opt.label, opt.detail, opt.recommended])
+    }))
+  })
+  return `qfp_${fnv1a64Hex(payload)}`
+}
+
 export function matches(item: Detail, decision: Decision) {
-  return item.status === 'needs-you' && item.version === decision.version
-    && item.lastEventId === decision.lastEventId && item.questionEvent === decision.questionEvent
+  if (item.status !== 'needs-you' || item.version !== decision.version
+    || item.lastEventId !== decision.lastEventId || item.questionEvent !== decision.questionEvent) {
+    return false
+  }
+  if (decision.questionFingerprint !== undefined) {
+    const currentFp = item.questionFingerprint ?? computeQuestionFingerprint(item)
+    if (currentFp !== decision.questionFingerprint) return false
+  }
+  return true
 }
 
 export function makeBody(item: Detail, answers: Answer[]) {

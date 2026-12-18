@@ -34,17 +34,24 @@ export function stub(initialBots = [bot], initialWorktrees: unknown[] = [
     })
     if (args[0] === 'automations') return result({ automations: [] })
     if (args[0] === 'account') return result({ rateLimits })
-    if (args[0] === 'orchestration') { calls++; body = input; argv = args; return send }
+    if (args[0] === 'orchestration' && args[1] === 'send') { calls++; body = input; argv = args; return send }
+    if (args[0] === 'orchestration' && args[1] === 'run-list') return result({ runs: [] })
+    if (args[0] === 'orchestration' && args[1] === 'task-list') return result({ tasks: [] })
+    if (args[0] === 'bot' && args[1] === 'work' && args[2] === 'list') return result({ items: [] })
     if (args[1] === 'list') { botListCalls++; return result({ bots }) }
     if (args[1] === 'chats') return result({ chats: [{ id: chat, closed: false }] })
     if (args[2] === 'show') return result({ item: record, events: [] })
     if (args[2] === 'list') {
       const owner = bots.find(entry => entry.name === args[args.indexOf('--bot') + 1])
+      const allMode = args.includes('--all')
       if (owner && owner.id !== bot.id) return result({ botId: owner.id, items: [], counts: {} })
       if (listing === 'truncated') return result({ botId: bot.id, items: [], counts: {}, truncated: true })
       if (listing === 'paginate') return args.includes('--cursor')
         ? result({ botId: bot.id, items: [{ ...item(), uid: 'second', number: 1702 }], counts: { needs_you: 2 } })
         : result({ botId: bot.id, items: [item()], counts: { needs_you: 2 }, nextCursor: 'abc' })
+      if (allMode) {
+        return result({ botId: bot.id, items: [record], counts: { [record.status]: 1 } })
+      }
       const pending = record.status === 'needs_you'
       return result({ botId: bot.id, items: pending ? [record] : [], counts: pending ? { needs_you: 1 } : {} })
     }

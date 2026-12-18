@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { toolActionLabel } from '../shared/activity.ts'
-import type { Ask, Automation, Detail, Item, Light, Option, Quota, QuotaBucket, Session, Window } from '../shared/types.ts'
+import { computeQuestionFingerprint } from '../shared/decision.ts'
+import type { Ask, Automation, Detail, Item, ItemEventSummary, Light, Option, Quota, QuotaBucket, Session, Window, WorkItemLink } from '../shared/types.ts'
 import { compareSessions, STALL_THRESHOLD_MS } from '../shared/types.ts'
 export { STALL_THRESHOLD_MS, toolActionLabel }
 
@@ -81,10 +82,54 @@ export function detailFrom(result: any): Detail {
   })
   const rawEvent = q?.eventId ?? event?.id
   const questionEvent = str(rawEvent) || item.lastEventId
+  const resolvedQuestion = question || (!asks.length ? str(row.description) || item.title : '')
+  const links: WorkItemLink[] = Array.isArray(row.links)
+    ? row.links.flatMap((l: any) => {
+      if (!l || typeof l !== 'object') return []
+      const kind = str(l.kind), ref = str(l.ref)
+      if (!kind || !ref) return []
+      const title = str(l.title) || undefined, state = str(l.state) || undefined
+      return [{ kind, ref, ...(title ? { title } : {}), ...(state ? { state } : {}) }]
+    })
+    : []
+  const recentEvents: ItemEventSummary[] = events.slice(-12).reverse().map((ev: any) => {
+    const kind = str(ev.kind ?? ev.type) || (ev.data?.status ? 'status' : ev.data?.links ? 'linked' : 'commented')
+    const text = str(ev.data?.text ?? ev.data?.comment ?? ev.data?.note)
+      || (ev.data?.status ? `状态变更为 ${str(ev.data.status).replaceAll('_', '-')}` : '')
+      || (Array.isArray(ev.data?.links) ? `关联 ${ev.data.links.length} 条记录` : '')
+    return {
+      id: str(ev.id),
+      kind,
+      at: num(ev.at ?? ev.createdAt),
+      text
+    }
+  }).filter(ev => ev.id || ev.text)
+  const doneMeans = str(row.doneMeans) || undefined
+  const description = str(row.description) || undefined
+  const closeNote = str(row.closeNote) || undefined
+  const waitText = str(row.wait?.text) || undefined
+  const chatTitle = str(row.chat?.title) || undefined
+  const createdAt = num(row.createdAt) ?? undefined
+  const closedAt = num(row.closedAt)
+  const questionFingerprint = computeQuestionFingerprint({
+    status: item.status,
+    questionEvent,
+    question: resolvedQuestion,
+    asks
+  })
   return {
-    ...item, asks, question: question || (!asks.length ? str(row.description) || item.title : ''),
+    ...item, asks, question: resolvedQuestion,
     context: str(event?.data?.ask?.context ?? q?.gist) || str(row.description),
-    questionEvent, answerable: valid && item.status === 'needs-you' && !!item.chatId
+    questionEvent, questionFingerprint, answerable: valid && item.status === 'needs-you' && !!item.chatId,
+    ...(doneMeans ? { doneMeans } : {}),
+    ...(description ? { description } : {}),
+    ...(closeNote ? { closeNote } : {}),
+    ...(waitText ? { waitText } : {}),
+    ...(chatTitle ? { chatTitle } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(closedAt !== null ? { closedAt } : {}),
+    ...(links.length ? { links } : {}),
+    ...(recentEvents.length ? { events: recentEvents } : {})
   }
 }
 

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { makeBody } from '../shared/decision.ts'
-import { compareSessions, deliveryText, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, type Bot, type DeckMode, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window } from '../shared/types.ts'
+import { formatBeijingDate, summarizeWorkItems, type BriefingPeriod } from '../shared/briefing.ts'
+import { computeQuestionFingerprint, makeBody } from '../shared/decision.ts'
+import { compareSessions, deliveryText, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, type Bot, type DeckMode, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord } from '../shared/types.ts'
+import { BriefingIcon, RefreshIcon, SearchIcon, WorkItemInspector, WorkItemsStage, type WorkBoardScope } from './items.tsx'
 import {
   ACKED_ERRORS_KEY, acknowledgeBotError, answers, automationProgress, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
@@ -17,10 +19,10 @@ import { RemoteMicClient, type MicClientSnapshot } from './mic.ts'
 import './style.css'
 
 type Access = { paired: boolean; csrf: string; mode?: DeckMode }
-type Selection = { type: 'item'; number: number } | { type: 'bot'; id: string } | { type: 'quota' | 'auto' | 'standalone' | 'needs' | 'telemetry' }
+type Selection = { type: 'item'; number: number } | { type: 'workItem'; number: number } | { type: 'bot'; id: string } | { type: 'quota' | 'auto' | 'standalone' | 'needs' | 'telemetry' }
 class ApiError extends Error {
   status: number; data: any
-  constructor(status: number, data: any) { super(data.error ?? 'Mac 请求失败'); this.status = status; this.data = data }
+  constructor(status: number, data: any) { super(data.message ?? data.error ?? 'Mac 请求失败'); this.status = status; this.data = data }
 }
 async function api<T = any>(path: string, csrf?: string, body?: object, signal?: AbortSignal): Promise<T> {
   // A timed-out POST is resolved through snapshots or Mac. It is never retried here.
@@ -233,6 +235,14 @@ function App() {
   const [now, setNow] = useState(Date.now())
   const [privacy, setPrivacy] = useState(() => stored('deck:privacy', false))
   const [selection, setSelection] = useState<Selection>()
+  const [stageView, setStageView] = useState<'bots' | 'items'>('bots')
+  const [workLevel, setWorkLevel] = useState<'overview' | 'list'>('overview')
+  const [workScope, setWorkScope] = useState<WorkBoardScope>('all_open')
+  const [workQuery, setWorkQuery] = useState('')
+  const [briefingOpen, setBriefingOpen] = useState(false)
+  const [briefingPeriod, setBriefingPeriod] = useState<BriefingPeriod>('today')
+  const [briefingDate, setBriefingDate] = useState(() => formatBeijingDate(Date.now()))
+  const [workRefreshing, setWorkRefreshing] = useState(false)
   const [page, setPage] = useState(0)
   const [needsPage, setNeedsPage] = useState(0)
   const [dragPhase, setDragPhase] = useState<'idle' | 'dragging' | 'rebounding'>('idle')
@@ -625,11 +635,40 @@ function App() {
     try { flash((await api('focus', access?.csrf, { target })).message) }
     catch (error) { flash(error instanceof ApiError ? error.message : 'Mac 切换回执未知，请查看 Mac') }
   }
+  async function refreshWorkItems() {
+    if (offline || workRefreshing) return
+    activity.current = Date.now()
+    setWorkRefreshing(true)
+    try {
+      await api('items/refresh', access?.csrf, {})
+      flash('工作事项已刷新')
+    } catch (error) {
+      flash(error instanceof ApiError ? error.message : '事项刷新失败，请稍后重试')
+    } finally {
+      setWorkRefreshing(false)
+    }
+  }
+  async function togglePin(entry: WorkItemRecord) {
+    if (offline) return
+    activity.current = Date.now()
+    const nextPinned = !entry.pinned
+    try {
+      await api(`items/${encodeURIComponent(entry.uid)}/pin`, access?.csrf, { pinned: nextPinned })
+      flash(nextPinned ? `已置顶事项 #${entry.number}` : `已取消置顶 #${entry.number}`)
+    } catch (error) {
+      flash(error instanceof ApiError ? error.message : '置顶更新失败')
+    }
+  }
 
   if (!access) return <main className="pair"><h1>ORCA DECK</h1><p>{offline ? '连接中断 · 正在自动重连' : '正在连接 Mac'}</p></main>
   if (!access.paired) return <Pair access={access} onPair={result => { setLast(Date.now()); setAccess(result) }} />
 
   const items = snapshot?.items ?? []
+  const workItems = snapshot?.workItems ?? []
+  const workItemsSummary = snapshot?.workItemsSummary ?? summarizeWorkItems(workItems)
+  const workItemsMeta = snapshot?.workItemsMeta ?? { syncedAt: null, refreshing: false, errors: [], partial: false }
+  const orchestrationGoals = snapshot?.orchestrationGoals ?? []
+  const workNeedsAttention = (workItemsSummary.byTag.needs_confirm ?? 0) + (workItemsSummary.byTag.needs_decision ?? 0) > 0
   const bots = snapshot?.bots ?? []
   const stand = snapshot?.standalone ?? []
   const totalPages = Math.max(1, Math.ceil(bots.length / 6))
@@ -641,6 +680,7 @@ function App() {
   const visibleNeedsSlice = items.slice(visibleNeeds * 2, visibleNeeds * 2 + 2)
   const next = (snapshot?.automations ?? []).filter(auto => auto.next !== null).sort((a, b) => a.next! - b.next!)[0]
   const item = selected.type === 'item' ? items.find(i => i.number === selected.number) : undefined
+  const workItem = selected.type === 'workItem' ? workItems.find(w => w.number === selected.number) : undefined
   const bot = selected.type === 'bot' ? bots.find(b => b.id === selected.id) : undefined
   const rawSessions = bot?.sessions ?? (selected.type === 'standalone' ? stand : undefined)
   const sessions = rawSessions
@@ -654,8 +694,10 @@ function App() {
       return compareSessions(a, b)
     })
     : undefined
-  const focusTarget = item ? item.focus : sessions ? sessions.find(s => s.focus)?.focus
-    : items[0]?.focus ?? [...stand, ...bots.flatMap(b => b.sessions)].sort(compareSessions).find(s => s.focus)?.focus
+  const focusTarget = selected.type === 'workItem'
+    ? workItem?.focus
+    : item ? item.focus : sessions ? sessions.find(s => s.focus)?.focus
+      : items[0]?.focus ?? [...stand, ...bots.flatMap(b => b.sessions)].sort(compareSessions).find(s => s.focus)?.focus
   const hasItems = Boolean(snapshot?.sources.items.at)
   const itemsFailed = Boolean(snapshot?.sources.items.failed)
   const needsKind: NeedsStatusKind = needsStatusKind(items.length, hasItems, itemsFailed)
@@ -687,11 +729,13 @@ function App() {
 
   const inspectorAccent = selected.type === 'bot' ? 'accent-sky'
     : selected.type === 'item' ? 'accent-needs'
+    : selected.type === 'workItem' ? (workItem?.tags.includes('blocked') ? 'accent-low' : workItem?.status === 'needs-you' ? 'accent-needs' : 'accent-sky')
     : selected.type === 'telemetry' ? (speed.animated ? `accent-speed-${speed.tier}` : 'accent-sky')
     : selected.type === 'quota' && (quotaBadgeLevel === 'low' || quotaBadgeLevel === 'warn') ? `accent-${quotaBadgeLevel}`
     : ''
   const inspectorEyebrow =
     selected.type === 'item' ? 'LIVE · 待拍板' :
+    selected.type === 'workItem' ? `LIVE · 工作事项 #${selected.number}` :
     selected.type === 'bot' ? `LIVE · ${bot ? primaryText(botLights.get(bot.id)!) : 'Bot'}` :
     selected.type === 'standalone' ? 'LIVE · 独立工作区' :
     selected.type === 'quota' ? 'LIVE · 模型额度' :
@@ -699,8 +743,9 @@ function App() {
     selected.type === 'telemetry' ? 'LIVE · 算力遥测' :
     'LIVE · 值守'
   const inspectorHeading =
-    item?.title ?? bot?.name ?? ({
+    item?.title ?? workItem?.title ?? bot?.name ?? ({
       item: '事项状态已变化',
+      workItem: '事项状态已变化',
       bot: 'Bot 暂不可用',
       auto: '自动化排程',
       quota: '模型通道剩余额度',
@@ -867,12 +912,12 @@ function App() {
     </header>
 
     <div className="deck-body" inert={offline}>
-      <section className="wall">
+      <section className={`wall ${stageView === 'items' ? 'wall-items-mode' : ''}`}>
         <div className="wall-head">
-          {/* Module 2: Collapsible Needs You Banner (0 height when empty) */}
-          <div className={`needs-collapse ${items.length > 0 ? 'open' : ''}`} aria-hidden={items.length === 0}>
+          {/* Module 2: Collapsible Needs You Banner (0 height when empty or in Work Items mode) */}
+          <div className={`needs-collapse ${stageView === 'bots' && items.length > 0 ? 'open' : ''}`} aria-hidden={stageView !== 'bots' || items.length === 0}>
             <div className="needs-collapse-inner">
-              {items.length > 0 && (
+              {stageView === 'bots' && items.length > 0 && (
                 <section className={`needs-panel needs ${activePulse?.needs ? 'arrival' : ''} ${arriveSweep ? 'sweep' : ''}`}>
                   <div className="section-head">
                     <strong>
@@ -904,110 +949,240 @@ function App() {
             </div>
           </div>
 
-          {/* Module 3: Bot Wall Header & Capsule Pagination */}
+          {/* Module 3: Same-Slot Stage Switcher (Bot 会话 | 工作事项) & Contextual Controls */}
           <div className="wall-nav">
             <div className="wall-nav-left">
-              <span className="wall-title">Bot 会话</span>
-              <span className="eyebrow wall-count">BOTS · {bots.length}</span>
-              {items.length === 0 && (
-                needsKind === 'clear'
-                  ? <span className="wall-clear-pill ok" data-wall-needs="clear">✓ 已清</span>
-                  : <span className="wall-clear-pill unverified" data-wall-needs="unverified">待核</span>
+              <div className="wall-tabs wall-title" role="tablist" aria-label="主视图切换">
+                <button
+                  type="button"
+                  role="tab"
+                  className={`wall-tab ${stageView === 'bots' ? 'active' : ''}`}
+                  data-stage-tab="bots"
+                  aria-selected={stageView === 'bots'}
+                  onClick={() => { activity.current = Date.now(); setStageView('bots') }}
+                >
+                  <span>Bot 会话</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className={`wall-tab ${stageView === 'items' ? 'active' : ''}`}
+                  data-stage-tab="items"
+                  aria-selected={stageView === 'items'}
+                  onClick={() => { activity.current = Date.now(); setStageView('items') }}
+                >
+                  {workNeedsAttention && <i className="led needs wall-tab-dot" aria-hidden="true" />}
+                  <span>工作事项</span>
+                  <span className="wall-tab-badge">
+                    {workItemsMeta.syncedAt || workItems.length > 0 ? workItemsSummary.openCount : '—'}
+                  </span>
+                </button>
+              </div>
+              {stageView === 'bots' && (
+                <>
+                  <span className="eyebrow wall-count">BOTS · {bots.length}</span>
+                  {items.length === 0 && (
+                    needsKind === 'clear'
+                      ? <span className="wall-clear-pill ok" data-wall-needs="clear">✓ 已清</span>
+                      : <span className="wall-clear-pill unverified" data-wall-needs="unverified">待核</span>
+                  )}
+                </>
               )}
             </div>
             <div className="wall-nav-right">
-              {stand.length > 0 && (
-                <button
-                  aria-pressed={selected.type === 'standalone'}
-                  className={`btn-secondary standalone-btn ${activePulse?.faults.includes('standalone') ? 'error arrival' : ''}`}
-                  onClick={() => pick({ type: 'standalone' }, stand)}
-                >
-                  <span>独立工作区</span>
-                  <span className="standalone-num">{stand.length}</span>
-                  <span className="chev" aria-hidden="true">›</span>
-                </button>
-              )}
-              {totalPages > 1 && (
-                <div className={`wall-pager ${dragPhase === 'dragging' ? 'dragging' : ''}`} ref={pagerRefEl}>
-                  <button className="btn-ghost pager-arrow" aria-label="上一页 Bot" disabled={visiblePage === 0} onClick={() => goToPage(visiblePage - 1, -1)}>‹</button>
-                  <div className="pager-dots" aria-hidden="true">
-                    {Array.from({ length: totalPages }, (_, idx) => (
-                      <span key={idx} className={`pager-dot ${idx === visiblePage ? 'active' : ''}`}><i /></span>
-                    ))}
-                  </div>
-                  <span className="wall-page">{visiblePage + 1}/{totalPages}</span>
-                  <button className="btn-ghost pager-arrow" aria-label="下一页 Bot" disabled={visiblePage + 1 === totalPages} onClick={() => goToPage(visiblePage + 1, 1)}>›</button>
-                </div>
+              {stageView === 'bots' ? (
+                <>
+                  {stand.length > 0 && (
+                    <button
+                      aria-pressed={selected.type === 'standalone'}
+                      className={`btn-secondary standalone-btn ${activePulse?.faults.includes('standalone') ? 'error arrival' : ''}`}
+                      onClick={() => pick({ type: 'standalone' }, stand)}
+                    >
+                      <span>独立工作区</span>
+                      <span className="standalone-num">{stand.length}</span>
+                      <span className="chev" aria-hidden="true">›</span>
+                    </button>
+                  )}
+                  {totalPages > 1 && (
+                    <div className={`wall-pager ${dragPhase === 'dragging' ? 'dragging' : ''}`} ref={pagerRefEl}>
+                      <button className="btn-ghost pager-arrow" aria-label="上一页 Bot" disabled={visiblePage === 0} onClick={() => goToPage(visiblePage - 1, -1)}>‹</button>
+                      <div className="pager-dots" aria-hidden="true">
+                        {Array.from({ length: totalPages }, (_, idx) => (
+                          <span key={idx} className={`pager-dot ${idx === visiblePage ? 'active' : ''}`}><i /></span>
+                        ))}
+                      </div>
+                      <span className="wall-page">{visiblePage + 1}/{totalPages}</span>
+                      <button className="btn-ghost pager-arrow" aria-label="下一页 Bot" disabled={visiblePage + 1 === totalPages} onClick={() => goToPage(visiblePage + 1, 1)}>›</button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  {!briefingOpen && (
+                    <label className="wi-search-box" aria-label="关键词搜索工作事项">
+                      <SearchIcon />
+                      <input
+                        type="search"
+                        value={workQuery}
+                        placeholder="搜索事项 / Bot…"
+                        data-work-search="true"
+                        onChange={event => {
+                          activity.current = Date.now()
+                          setWorkQuery(event.target.value)
+                        }}
+                      />
+                      {workQuery && (
+                        <button
+                          type="button"
+                          className="btn-ghost wi-search-clear"
+                          aria-label="清除搜索"
+                          onClick={() => setWorkQuery('')}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary wi-refresh-btn"
+                    aria-label="手动刷新工作事项"
+                    data-work-refresh="true"
+                    disabled={offline || workRefreshing || workItemsMeta.refreshing}
+                    onClick={() => void refreshWorkItems()}
+                  >
+                    <RefreshIcon spinning={workRefreshing || workItemsMeta.refreshing} />
+                    <span>刷新</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary wi-briefing-btn standalone-btn"
+                    data-briefing-btn="true"
+                    aria-pressed={briefingOpen}
+                    onClick={() => {
+                      activity.current = Date.now()
+                      setBriefingOpen(open => !open)
+                    }}
+                  >
+                    <BriefingIcon />
+                    <span>工作简报</span>
+                    <span className="chev" aria-hidden="true">›</span>
+                  </button>
+                </>
               )}
             </div>
           </div>
         </div>
 
-        {/* Benchmark Bot Wall (Preserved Untouched) */}
-        <div
-          className="bot-stage"
-          ref={stageRef}
-          onPointerDown={handleStagePointerDown}
-          onTouchStart={handleStageTouchStart}
-          onClickCapture={handleStageClickCapture}
-          onDragStart={event => event.preventDefault()}
-        >
-          <section
-            key={pageMotion.token}
-            ref={gridRef}
-            className={`bot-grid ${dragPhase === 'dragging' ? 'dragging' : ''} ${dragPhase === 'rebounding' ? 'rebounding' : ''} ${pageMotion.direction === 1 ? 'enter-next' : pageMotion.direction === -1 ? 'enter-prev' : ''}`}
-            aria-label="Bot 灯墙"
-            style={dragPhase === 'dragging' ? { transform: `translate3d(${dragOffsetRef.current}px, 0, 0)` } : dragPhase === 'rebounding' ? { transform: 'translate3d(0px, 0, 0)' } : undefined}
-            onAnimationEnd={event => {
-              if (event.target === event.currentTarget) setPageMotion(old => old.direction ? { ...old, direction: 0 } : old)
-            }}
-            onTransitionEnd={event => {
-              if (event.target === event.currentTarget && event.propertyName === 'transform') finishRebound()
-            }}
+        {stageView === 'bots' ? (
+          /* Benchmark Bot Wall (Preserved Untouched) */
+          <div
+            className="bot-stage"
+            ref={stageRef}
+            onPointerDown={handleStagePointerDown}
+            onTouchStart={handleStageTouchStart}
+            onClickCapture={handleStageClickCapture}
+            onDragStart={event => event.preventDefault()}
           >
-            {pageBots.map((b, index) => {
-              const unread = b.sessions.filter(s => s.unread)
-              const seen = !!unread.length && unread.every(s => glanced[s.key] === s.revision)
-              const light = botLights.get(b.id)!
-              const tone = tileTone(light, seen)
-              const botRunCount = botRunningCount(b)
-              const maxElapsed = tone === 'running' ? botMaxRunningElapsedMs(b.sessions, now) : null
-              const stalledSilent = tone === 'running' ? botStalledSilentMs(b.sessions, now) : null
-              const elapsedText = maxElapsed !== null ? formatDuration(maxElapsed) : undefined
-              const runDur = tone === 'running' ? runningMotionDurations(botRunCount) : undefined
-              const tileStyle: React.CSSProperties & Record<string, string | number | undefined> = {
-                gridColumn: index % 3 + 1,
-                gridRow: Math.floor(index / 3) + 1,
-                ...(runDur ? {
-                  '--run-aurora-dur': `${runDur.aurora}s`,
-                  '--run-sheen-dur': `${runDur.sheen}s`,
-                  '--run-halo-dur': `${runDur.halo}s`,
-                  '--run-dot-dur': `${runDur.dot}s`
-                } : {})
-              }
-              return <button className={`bot-tile ${tone} ${stalledSilent !== null ? 'has-stall' : ''} ${seen ? 'glanced' : ''} ${activePulse?.faults.includes(b.id) ? 'arrival' : ''}`}
-                data-running-count={tone === 'running' ? Math.max(1, botRunCount) : undefined}
-                data-stalled={stalledSilent !== null ? 'true' : undefined}
-                style={tileStyle}
-                aria-pressed={bot?.id === b.id} key={b.id} onClick={() => pick({ type: 'bot', id: b.id }, b.sessions)}>
-                <span className="tile-status"><span className="tile-state"><i className="led" /> {tileStateLabel(light, botRunCount, elapsedText)}</span>
-                  {stalledSilent !== null
-                    ? <span className="stall-pip" data-stall-badge="true">疑似卡顿 · {formatDuration(stalledSilent)}</span>
-                    : !!unread.length && <span className={`pip ${seen ? 'glanced' : ''}`}>{seen ? '已瞥' : '有更新'}</span>}</span>
-                <span className="tile-hero">
-                  <BotAvatarView bot={b} light={tone} />
-                  <strong className="tile-name sensitive">{b.name}</strong>
-                </span>
-                <span className="tile-foot"><span className="lights">{b.sessions.slice(0, 4).map(s =>
-                  <i key={s.key} className={`session-led ${isSessionStalled(s, now) ? 'stall' : s.light} ${s.unread && glanced[s.key] === s.revision ? 'glanced' : ''}`} />)}
-                  {b.sessions.length > 4 && <small>+{b.sessions.length - 4}</small>}</span>
-                  <small>{tone === 'running' && botRunCount >= 2 && elapsedText
-                    ? `最长 ${elapsedText} · ${b.sessions.length} 会话`
-                    : b.sessions.length ? `近6h · ${b.sessions.length} 个会话` : '空闲'}</small></span>
-              </button>
-            })}
-          </section>
-        </div>
+            <section
+              key={pageMotion.token}
+              ref={gridRef}
+              className={`bot-grid ${dragPhase === 'dragging' ? 'dragging' : ''} ${dragPhase === 'rebounding' ? 'rebounding' : ''} ${pageMotion.direction === 1 ? 'enter-next' : pageMotion.direction === -1 ? 'enter-prev' : ''}`}
+              aria-label="Bot 灯墙"
+              style={dragPhase === 'dragging' ? { transform: `translate3d(${dragOffsetRef.current}px, 0, 0)` } : dragPhase === 'rebounding' ? { transform: 'translate3d(0px, 0, 0)' } : undefined}
+              onAnimationEnd={event => {
+                if (event.target === event.currentTarget) setPageMotion(old => old.direction ? { ...old, direction: 0 } : old)
+              }}
+              onTransitionEnd={event => {
+                if (event.target === event.currentTarget && event.propertyName === 'transform') finishRebound()
+              }}
+            >
+              {pageBots.map((b, index) => {
+                const unread = b.sessions.filter(s => s.unread)
+                const seen = !!unread.length && unread.every(s => glanced[s.key] === s.revision)
+                const light = botLights.get(b.id)!
+                const tone = tileTone(light, seen)
+                const botRunCount = botRunningCount(b)
+                const maxElapsed = tone === 'running' ? botMaxRunningElapsedMs(b.sessions, now) : null
+                const stalledSilent = tone === 'running' ? botStalledSilentMs(b.sessions, now) : null
+                const elapsedText = maxElapsed !== null ? formatDuration(maxElapsed) : undefined
+                const runDur = tone === 'running' ? runningMotionDurations(botRunCount) : undefined
+                const tileStyle: React.CSSProperties & Record<string, string | number | undefined> = {
+                  gridColumn: index % 3 + 1,
+                  gridRow: Math.floor(index / 3) + 1,
+                  ...(runDur ? {
+                    '--run-aurora-dur': `${runDur.aurora}s`,
+                    '--run-sheen-dur': `${runDur.sheen}s`,
+                    '--run-halo-dur': `${runDur.halo}s`,
+                    '--run-dot-dur': `${runDur.dot}s`
+                  } : {})
+                }
+                return <button className={`bot-tile ${tone} ${stalledSilent !== null ? 'has-stall' : ''} ${seen ? 'glanced' : ''} ${activePulse?.faults.includes(b.id) ? 'arrival' : ''}`}
+                  data-running-count={tone === 'running' ? Math.max(1, botRunCount) : undefined}
+                  data-stalled={stalledSilent !== null ? 'true' : undefined}
+                  style={tileStyle}
+                  aria-pressed={bot?.id === b.id} key={b.id} onClick={() => pick({ type: 'bot', id: b.id }, b.sessions)}>
+                  <span className="tile-status"><span className="tile-state"><i className="led" /> {tileStateLabel(light, botRunCount, elapsedText)}</span>
+                    {stalledSilent !== null
+                      ? <span className="stall-pip" data-stall-badge="true">疑似卡顿 · {formatDuration(stalledSilent)}</span>
+                      : !!unread.length && <span className={`pip ${seen ? 'glanced' : ''}`}>{seen ? '已瞥' : '有更新'}</span>}</span>
+                  <span className="tile-hero">
+                    <BotAvatarView bot={b} light={tone} />
+                    <strong className="tile-name sensitive">{b.name}</strong>
+                  </span>
+                  <span className="tile-foot"><span className="lights">{b.sessions.slice(0, 4).map(s =>
+                    <i key={s.key} className={`session-led ${isSessionStalled(s, now) ? 'stall' : s.light} ${s.unread && glanced[s.key] === s.revision ? 'glanced' : ''}`} />)}
+                    {b.sessions.length > 4 && <small>+{b.sessions.length - 4}</small>}</span>
+                    <small>{tone === 'running' && botRunCount >= 2 && elapsedText
+                      ? `最长 ${elapsedText} · ${b.sessions.length} 会话`
+                      : b.sessions.length ? `近6h · ${b.sessions.length} 个会话` : '空闲'}</small></span>
+                </button>
+              })}
+            </section>
+          </div>
+        ) : (
+          <WorkItemsStage
+            workItems={workItems}
+            summary={workItemsSummary}
+            meta={workItemsMeta}
+            orchestrations={orchestrationGoals}
+            now={now}
+            level={workLevel}
+            activeScope={workScope}
+            query={workQuery}
+            briefingOpen={briefingOpen}
+            briefingPeriod={briefingPeriod}
+            briefingDate={briefingDate}
+            selectedNumber={selected.type === 'workItem' ? selected.number : selected.type === 'item' ? selected.number : null}
+            offline={offline}
+            onEnterScope={scope => {
+              activity.current = Date.now()
+              setWorkScope(scope)
+              setWorkLevel('list')
+            }}
+            onBackToOverview={() => {
+              activity.current = Date.now()
+              setWorkQuery('')
+              setWorkLevel('overview')
+            }}
+            onCloseBriefing={() => {
+              activity.current = Date.now()
+              setBriefingOpen(false)
+            }}
+            onChangeBriefingPeriod={period => {
+              activity.current = Date.now()
+              setBriefingPeriod(period)
+            }}
+            onChangeBriefingDate={date => {
+              activity.current = Date.now()
+              setBriefingDate(date)
+            }}
+            onSelectItem={num => pick({ type: 'workItem', number: num })}
+            onTogglePin={entry => void togglePin(entry)}
+            onRefresh={() => void refreshWorkItems()}
+            onClearQuery={() => setWorkQuery('')}
+          />
+        )}
 
         {/* Module 4: Bottom Automation Ticker */}
         <button
@@ -1044,15 +1219,15 @@ function App() {
         <header className="inspector-top">
           <div className="inspector-head-main">
             <div className="inspector-eyebrow-row">
-              <span className={`eyebrow inspector-eyebrow ${item ? 'needs' : botTone ?? ''}`}>
-                {(item || bot) && <i className="led" />}
+              <span className={`eyebrow inspector-eyebrow ${item ? 'needs' : workItem ? (workItem.tags.includes('blocked') ? 'error' : workItem.status === 'needs-you' ? 'needs' : 'running') : botTone ?? ''}`}>
+                {(item || workItem || bot) && <i className="led" />}
                 <span>{inspectorEyebrow}</span>
               </span>
               {bot && botErrorAcked && <span className="acked-error-badge" data-error-acked="true">已确认故障</span>}
             </div>
             <div className="inspector-title">
               {bot && <BotAvatarView bot={bot} light={botTone!} />}
-              <h1 className={item || bot ? 'sensitive' : ''}>{inspectorHeading}</h1>
+              <h1 className={item || workItem || bot ? 'sensitive' : ''}>{inspectorHeading}</h1>
             </div>
           </div>
           <button
@@ -1087,6 +1262,23 @@ function App() {
             flash={flash}
             pauseReturn={pauseReturn}
             scrollRef={scroll}
+          />
+        ) : selected.type === 'workItem' ? (
+          <WorkItemInspector
+            key={selected.number}
+            workItem={workItem}
+            snapshot={snapshot}
+            csrf={access.csrf}
+            offline={offline}
+            privacy={privacy}
+            focusTarget={focusTarget}
+            onFocusMac={() => void focus(focusTarget)}
+            onTogglePin={entry => void togglePin(entry)}
+            accept={setSnapshot}
+            flash={flash}
+            pauseReturn={pauseReturn}
+            scrollRef={scroll}
+            apiCall={api}
           />
         ) : (
           <div className="inspector-scroll" ref={scroll}>
@@ -1632,6 +1824,8 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
 }) {
   const [detail, setDetail] = useState<Detail>()
   const [issue, setIssue] = useState('')
+  const [conflictNotice, setConflictNotice] = useState('')
+  const [preservedDraftNote, setPreservedDraftNote] = useState('')
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [review, setReview] = useState(false)
   const [pending, setPending] = useState(false)
@@ -1641,8 +1835,9 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
   const compose = useRef(false)
   const reviewRef = useRef<HTMLDivElement>(null)
   const currentKey = listed && eventKey(listed)
-  const shown = detail && eventKey(detail) === currentKey ? detail : undefined
-  const delivery = snapshot?.deliveries.find(d => currentKey === eventKey(d)) ??
+  const shown = detail && (eventKey(detail) === currentKey || (Boolean(conflictNotice) && listed && detail.uid === listed.uid && detail.status === 'needs-you')) ? detail : undefined
+  const activeKey = shown ? eventKey(shown) : currentKey
+  const delivery = snapshot?.deliveries.find(d => activeKey === eventKey(d)) ??
     (!listed ? snapshot?.deliveries.findLast(d => d.number === number) : undefined)
 
   useEffect(() => {
@@ -1682,11 +1877,18 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
     if (!shown || !preview || !review || !currentKey || locked || compose.current || offline) return
     setPending(true)
     setIssue('')
+    setConflictNotice('')
     const mark = { ...stored<Record<string, boolean>>('deck:pending', {}), [currentKey]: true }
     store('deck:pending', mark); setFence(mark)
+    const fp = shown.questionFingerprint ?? computeQuestionFingerprint(shown)
     try {
       const outcome = await api(`items/${number}/decide`, csrf, {
-        version: shown.version, lastEventId: shown.lastEventId, questionEvent: shown.questionEvent, answers: resultAnswers
+        version: shown.version,
+        expectedVersion: shown.version,
+        lastEventId: shown.lastEventId,
+        questionEvent: shown.questionEvent,
+        questionFingerprint: fp,
+        answers: resultAnswers
       })
       const result = outcome.delivery
       flash(deliveryText[result.state as keyof typeof deliveryText])
@@ -1698,8 +1900,15 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
       if (error instanceof ApiError && error.status < 500) {
         delete mark[currentKey]; store('deck:pending', mark); setFence(mark)
         if (error.data.snapshot) accept(error.data.snapshot)
-        if (error.status === 409) { setDrafts([]); setRetry(value => value + 1); flash(error.message) }
-        else setIssue(error.message)
+        if (error.status === 409) {
+          const msg = error.data.message ?? error.message
+          const draftTexts = drafts.map(d => d.text.trim()).filter(Boolean)
+          if (draftTexts.length) setPreservedDraftNote(draftTexts.join(' / '))
+          setConflictNotice(msg)
+          flash(msg)
+          if (error.data.latest) setDetail(error.data.latest)
+          else setRetry(value => value + 1)
+        } else setIssue(error.message)
       } else setIssue('回执未知 · 请到 Mac 核对')
     } finally { setReview(false); setPending(false) }
   }
@@ -1714,6 +1923,16 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
           <div className="status-banner" role="status">
             <i className={`led ${pending || delivery?.state === 'sending' ? 'needs' : delivery?.state === 'processed' ? 'ok' : delivery?.state === 'failed' ? 'error' : 'waiting'}`} />
             <span>{pending ? '发送中' : delivery ? deliveryText[delivery.state] : '回执未知 · 请到 Mac 核对'}</span>
+          </div>
+        )}
+        {conflictNotice && (
+          <div className="wi-conflict-banner" role="alert" data-conflict-banner="true">
+            <div className="wi-conflict-head">
+              <i className="led needs" aria-hidden="true" />
+              <strong>已拦截旧答复（问题已变更）</strong>
+            </div>
+            <p>{conflictNotice}</p>
+            {preservedDraftNote && <small className="sensitive">保留的草稿文字：{preservedDraftNote}</small>}
           </div>
         )}
         {issue && <p className="issue-alert" role="alert">{issue}</p>}
