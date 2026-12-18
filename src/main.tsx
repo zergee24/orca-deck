@@ -2,24 +2,31 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createRoot } from 'react-dom/client'
 import { beijingPeriodRange, filterWorkItems, formatBeijingDate, summarizeWorkItems, type BriefingPeriod } from '../shared/briefing.ts'
 import { computeQuestionFingerprint, makeBody } from '../shared/decision.ts'
-import { compareSessions, deliveryText, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, workItemTagMeta, type Bot, type DeckMode, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord } from '../shared/types.ts'
+import { compareSessions, deliveryText, emptySignalsSnapshot, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, workItemTagMeta, type Bot, type DeckMode, type DeckSignalView, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord } from '../shared/types.ts'
 import { BriefingIcon, RefreshIcon, SearchIcon, WorkItemInspector, WorkItemsStage, type WorkBoardScope } from './items.tsx'
+import { FaultsInspector, formatSignalsNavSummary, SignalInspector, SignalsStage, signalStatusMeta } from './signals.tsx'
 import {
   ACKED_ERRORS_KEY, acknowledgeBotError, answers, automationProgress, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
   formatCacheHitRate, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
   isSessionStalled, isTelemetryEmpty, MOTION_PREF_KEY, needsStatusKind, nextMotionPref,
   PIXEL_SHIFT_INTERVAL_MS, pixelShiftAt, pickDraft, primaryText, quotaLevel, readMotionPref,
-  runningMotionDurations, sessionElapsedMs, sessionSilentMs, speedDisplay, store, stored, summarizeRunningBot,
-  tightestQuotaWindow, tileStateLabel, tileTone, toolActionSessionLabel, worstQuotaLevel,
-  type AckedErrors, type Draft, type MotionPref, type NeedsStatusKind
+  runningMotionDurations, sessionElapsedMs, sessionSilentMs, signalTabBadge, speedDisplay, store, stored,
+  summarizeFaults, summarizeRunningBot, tightestQuotaWindow, tileStateLabel, tileTone, toolActionSessionLabel,
+  worstQuotaLevel, type AckedErrors, type Draft, type MotionPref, type NeedsStatusKind
 } from './state.ts'
 import { armClickGuard, classifySwipeAxis, consumeSuppressedClick, createClickGuard, dampedDragOffset, isEdgeGesture, resetClickGuard, resolveSwipe, type SwipeAxis } from './swipe.ts'
 import { RemoteMicClient, type MicClientSnapshot } from './mic.ts'
 import './style.css'
 
 type Access = { paired: boolean; csrf: string; mode?: DeckMode }
-type Selection = { type: 'item'; number: number } | { type: 'workItem'; number: number } | { type: 'bot'; id: string } | { type: 'quota' | 'auto' | 'standalone' | 'needs' | 'telemetry' }
+type StageView = 'bots' | 'items' | 'signals'
+type Selection =
+  | { type: 'item'; number: number }
+  | { type: 'workItem'; number: number }
+  | { type: 'bot'; id: string }
+  | { type: 'signal'; id: string }
+  | { type: 'quota' | 'auto' | 'standalone' | 'needs' | 'telemetry' | 'faults' }
 class ApiError extends Error {
   status: number; data: any
   constructor(status: number, data: any) { super(data.message ?? data.error ?? 'Mac 请求失败'); this.status = status; this.data = data }
@@ -235,7 +242,7 @@ function App() {
   const [now, setNow] = useState(Date.now())
   const [privacy, setPrivacy] = useState(() => stored('deck:privacy', false))
   const [selection, setSelection] = useState<Selection>()
-  const [stageView, setStageView] = useState<'bots' | 'items'>('bots')
+  const [stageView, setStageView] = useState<StageView>('bots')
   const [workLevel, setWorkLevel] = useState<'overview' | 'list'>('overview')
   const [workScope, setWorkScope] = useState<WorkBoardScope>('all_open')
   const [workQuery, setWorkQuery] = useState('')
@@ -574,6 +581,9 @@ function App() {
       snapshot.bots.filter(bot => botLight(bot, snapshot.items, ackedErrorsRef.current, tsNow) === 'error').map(bot => bot.id)
     )
     if (snapshot.standalone.some(session => isAlertableErrorSession(session, tsNow))) faults.add('standalone')
+    for (const sig of snapshot.signals?.items ?? []) {
+      if (sig.effectiveStatus === 'error') faults.add(`signal:${sig.id}`)
+    }
     const old = previous.current
     if (old) {
       const needs = [...items].some(key => !old.items.has(key))
@@ -635,6 +645,11 @@ function App() {
     try { flash((await api('focus', access?.csrf, { target })).message) }
     catch (error) { flash(error instanceof ApiError ? error.message : 'Mac 切换回执未知，请查看 Mac') }
   }
+  async function openLink(url?: string) {
+    if (!url || offline || privacy) return
+    try { flash((await api('open-link', access?.csrf, { url })).message) }
+    catch (error) { flash(error instanceof ApiError ? error.message : 'Mac 打开链接回执未知，请查看 Mac') }
+  }
   async function refreshWorkItems() {
     if (offline || workRefreshing) return
     activity.current = Date.now()
@@ -668,6 +683,9 @@ function App() {
   const workItemsSummary = snapshot?.workItemsSummary ?? summarizeWorkItems(workItems)
   const workItemsMeta = snapshot?.workItemsMeta ?? { syncedAt: null, refreshing: false, errors: [], partial: false }
   const orchestrationGoals = snapshot?.orchestrationGoals ?? []
+  const signals = snapshot?.signals ?? emptySignalsSnapshot()
+  const sigBadge = signalTabBadge(signals)
+  const sigNavSummary = formatSignalsNavSummary(signals)
   const workNeedsAttention = (workItemsSummary.byTag.needs_confirm ?? 0) + (workItemsSummary.byTag.needs_decision ?? 0) > 0
   const workSynced = Boolean(workItemsMeta.syncedAt || workItems.length > 0)
   const effectiveWorkLevel: 'overview' | 'list' = workQuery.trim() ? 'list' : workLevel
@@ -690,6 +708,10 @@ function App() {
   const item = selected.type === 'item' ? items.find(i => i.number === selected.number) : undefined
   const workItem = selected.type === 'workItem' ? workItems.find(w => w.number === selected.number) : undefined
   const bot = selected.type === 'bot' ? bots.find(b => b.id === selected.id) : undefined
+  const signal: DeckSignalView | undefined = selected.type === 'signal' ? signals.items.find(s => s.id === selected.id) : undefined
+  const linkedSignalItem = signal?.itemNumber !== undefined
+    ? workItems.find(w => w.number === signal.itemNumber) ?? items.find(i => i.number === signal.itemNumber)
+    : undefined
   const rawSessions = bot?.sessions ?? (selected.type === 'standalone' ? stand : undefined)
   const sessions = rawSessions
     ? [...rawSessions].sort((a, b) => {
@@ -702,10 +724,12 @@ function App() {
       return compareSessions(a, b)
     })
     : undefined
-  const focusTarget = selected.type === 'workItem'
-    ? workItem?.focus
-    : item ? item.focus : sessions ? sessions.find(s => s.focus)?.focus
-      : items[0]?.focus ?? [...stand, ...bots.flatMap(b => b.sessions)].sort(compareSessions).find(s => s.focus)?.focus
+  const focusTarget = selected.type === 'signal'
+    ? linkedSignalItem?.focus
+    : selected.type === 'workItem'
+      ? workItem?.focus
+      : item ? item.focus : sessions ? sessions.find(s => s.focus)?.focus
+        : items[0]?.focus ?? [...stand, ...bots.flatMap(b => b.sessions)].sort(compareSessions).find(s => s.focus)?.focus
   const hasItems = Boolean(snapshot?.sources.items.at)
   const itemsFailed = Boolean(snapshot?.sources.items.failed)
   const needsKind: NeedsStatusKind = needsStatusKind(items.length, hasItems, itemsFailed)
@@ -724,7 +748,8 @@ function App() {
   const botErrorAcked = bot ? isBotErrorAcked(bot, ackedErrors, now) : false
   const lights = [...botLights.values()]
   const runningCount = lights.filter(light => light === 'running').length
-  const errorCount = lights.filter(light => light === 'error').length
+  const faultSummary = summarizeFaults(bots, items, signals, ackedErrors, now)
+  const errorCount = faultSummary.total
   const allQuotas = snapshot?.quota ?? []
   const visibleQuotas = allQuotas.slice(0, 2)
   const quotaBadgeLevel = worstQuotaLevel(visibleQuotas)
@@ -738,6 +763,8 @@ function App() {
   const inspectorAccent = selected.type === 'bot' ? 'accent-sky'
     : selected.type === 'item' ? 'accent-needs'
     : selected.type === 'workItem' ? (workItem?.tags.includes('blocked') ? 'accent-low' : workItem?.status === 'needs-you' ? 'accent-needs' : 'accent-sky')
+    : selected.type === 'signal' ? (signal?.effectiveStatus === 'error' ? 'accent-low' : signal?.effectiveStatus === 'warn' || signal?.effectiveStatus === 'stale' ? 'accent-needs' : 'accent-sky')
+    : selected.type === 'faults' ? (faultSummary.total > 0 ? 'accent-low' : '')
     : selected.type === 'telemetry' ? (speed.animated ? `accent-speed-${speed.tier}` : 'accent-sky')
     : selected.type === 'quota' && (quotaBadgeLevel === 'low' || quotaBadgeLevel === 'warn') ? `accent-${quotaBadgeLevel}`
     : ''
@@ -745,22 +772,81 @@ function App() {
     selected.type === 'item' ? 'LIVE · 待拍板' :
     selected.type === 'workItem' ? `LIVE · 工作事项 #${selected.number}` :
     selected.type === 'bot' ? `LIVE · ${bot ? primaryText(botLights.get(bot.id)!) : 'Bot'}` :
+    selected.type === 'signal' ? `LIVE · 态势 · ${signal ? signalStatusMeta[signal.effectiveStatus].label : '已移除'}` :
+    selected.type === 'faults' ? 'LIVE · 故障来源' :
     selected.type === 'standalone' ? 'LIVE · 独立工作区' :
     selected.type === 'quota' ? 'LIVE · 模型额度' :
     selected.type === 'auto' ? 'LIVE · 自动化排程' :
     selected.type === 'telemetry' ? 'LIVE · 算力遥测' :
     'LIVE · 值守'
   const inspectorHeading =
-    item?.title ?? workItem?.title ?? bot?.name ?? ({
+    item?.title ?? workItem?.title ?? bot?.name ?? signal?.title ?? ({
       item: '事项状态已变化',
       workItem: '事项状态已变化',
       bot: 'Bot 暂不可用',
+      signal: '态势信号已移除',
+      faults: '故障总览',
       auto: '自动化排程',
       quota: '模型通道剩余额度',
       standalone: '独立工作区',
       telemetry: '全军团算力遥测',
       needs: 'Mac · 值守'
     }[selected.type])
+  const signalMacLink = selected.type === 'signal' ? signal?.deepLink : undefined
+  const macJumpEnabled = Boolean(!privacy && !offline && (signalMacLink || focusTarget))
+  const handleMacJump = () => {
+    if (signalMacLink) void openLink(signalMacLink)
+    else void focus(focusTarget)
+  }
+
+  const renderStageTabs = (active: StageView) => (
+    <div className="wall-tabs wall-title" role="tablist" aria-label="主视图切换">
+      <button
+        type="button"
+        role="tab"
+        className={`wall-tab ${active === 'bots' ? 'active' : ''}`}
+        data-stage-tab="bots"
+        aria-selected={active === 'bots'}
+        onClick={() => { activity.current = Date.now(); setStageView('bots') }}
+      >
+        <span>BOT</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        className={`wall-tab ${active === 'items' ? 'active' : ''}`}
+        data-stage-tab="items"
+        aria-selected={active === 'items'}
+        onClick={() => { activity.current = Date.now(); setStageView('items') }}
+      >
+        {workNeedsAttention && <i className="led needs wall-tab-dot" aria-hidden="true" />}
+        <span>事项</span>
+        <span className="wall-tab-badge">
+          {workSynced ? workItemsSummary.openCount : '—'}
+        </span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        className={`wall-tab ${active === 'signals' ? 'active' : ''}`}
+        data-stage-tab="signals"
+        aria-selected={active === 'signals'}
+        onClick={() => { activity.current = Date.now(); setStageView('signals') }}
+      >
+        {sigBadge.tone === 'error' && <i className="led error wall-tab-dot" aria-hidden="true" />}
+        {sigBadge.tone === 'warn' && <i className="led needs wall-tab-dot" aria-hidden="true" />}
+        <span>态势</span>
+        {sigBadge.tone !== 'silent' && (
+          <span
+            className={`wall-tab-badge signal-${sigBadge.tone}`}
+            data-signals-tab-badge={sigBadge.tone}
+          >
+            {sigBadge.count}
+          </span>
+        )}
+      </button>
+    </div>
+  )
 
   const mode: DeckMode = snapshot?.mode ?? access.mode ?? 'adb'
   const showMic = mode === 'adb' || new URLSearchParams(location.search).get('mic') === '1'
@@ -838,10 +924,16 @@ function App() {
             <span className="kpi-label">运行中</span>
           </div>
           <i className="kpi-sep" aria-hidden="true" />
-          <div className={`kpi ${errorCount > 0 ? 'error active' : 'idle dormant'}`}>
-            <b>{fresh === null ? '—' : errorCount}</b>
+          <button
+            type="button"
+            className={`kpi kpi-fault ${errorCount > 0 ? 'error active' : 'idle dormant'}`}
+            aria-pressed={selected.type === 'faults'}
+            data-kpi-faults="true"
+            onClick={() => pick({ type: 'faults' })}
+          >
+            <b>{fresh === null && faultSummary.signalCount === 0 ? '—' : errorCount}</b>
             <span className="kpi-label">故障</span>
-          </div>
+          </button>
         </div>
       </div>
 
@@ -920,7 +1012,7 @@ function App() {
     </header>
 
     <div className="deck-body" inert={offline}>
-      <section className={`wall ${stageView === 'items' ? 'wall-items-mode' : ''}`}>
+      <section className={`wall ${stageView === 'items' ? 'wall-items-mode' : stageView === 'signals' ? 'wall-signals-mode' : ''}`}>
         <div className="wall-head">
           {/* Module 2: Collapsible Needs You Banner (0 height when empty or in Work Items mode) */}
           <div className={`needs-collapse ${stageView === 'bots' && items.length > 0 ? 'open' : ''}`} aria-hidden={stageView !== 'bots' || items.length === 0}>
@@ -960,37 +1052,12 @@ function App() {
           {/* Module 3: Unified Single-Row Stage Header (Zero Parent-Child Inversion) */}
           <div
             className="wall-nav"
-            data-nav-mode={stageView === 'bots' ? 'bots' : briefingOpen ? 'briefing' : effectiveWorkLevel === 'list' ? 'items-list' : 'items-overview'}
+            data-nav-mode={stageView === 'bots' ? 'bots' : stageView === 'signals' ? 'signals' : briefingOpen ? 'briefing' : effectiveWorkLevel === 'list' ? 'items-list' : 'items-overview'}
           >
             {stageView === 'bots' ? (
               <>
                 <div className="wall-nav-left">
-                  <div className="wall-tabs wall-title" role="tablist" aria-label="主视图切换">
-                    <button
-                      type="button"
-                      role="tab"
-                      className="wall-tab active"
-                      data-stage-tab="bots"
-                      aria-selected={true}
-                      onClick={() => { activity.current = Date.now(); setStageView('bots') }}
-                    >
-                      <span>Bot 会话</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      className="wall-tab"
-                      data-stage-tab="items"
-                      aria-selected={false}
-                      onClick={() => { activity.current = Date.now(); setStageView('items') }}
-                    >
-                      {workNeedsAttention && <i className="led needs wall-tab-dot" aria-hidden="true" />}
-                      <span>工作事项</span>
-                      <span className="wall-tab-badge">
-                        {workSynced ? workItemsSummary.openCount : '—'}
-                      </span>
-                    </button>
-                  </div>
+                  {renderStageTabs('bots')}
                   <span className="eyebrow wall-count">BOTS · {bots.length}</span>
                   {items.length === 0 && (
                     needsKind === 'clear'
@@ -1022,6 +1089,20 @@ function App() {
                       <button className="btn-ghost pager-arrow" aria-label="下一页 Bot" disabled={visiblePage + 1 === totalPages} onClick={() => goToPage(visiblePage + 1, 1)}>›</button>
                     </div>
                   )}
+                </div>
+              </>
+            ) : stageView === 'signals' ? (
+              <>
+                <div className="wall-nav-left">
+                  {renderStageTabs('signals')}
+                </div>
+                <div className="wall-nav-right">
+                  <span className={`signals-nav-summary tone-${sigNavSummary.tone}`} data-signals-summary="true">
+                    {sigNavSummary.tone !== 'silent' && (
+                      <i className={`led ${sigNavSummary.tone === 'error' ? 'error' : sigNavSummary.tone === 'warn' ? 'needs' : 'ok'}`} aria-hidden="true" />
+                    )}
+                    <span>{sigNavSummary.text}</span>
+                  </span>
                 </div>
               </>
             ) : briefingOpen ? (
@@ -1175,32 +1256,7 @@ function App() {
             ) : (
               <>
                 <div className="wall-nav-left">
-                  <div className="wall-tabs wall-title" role="tablist" aria-label="主视图切换">
-                    <button
-                      type="button"
-                      role="tab"
-                      className="wall-tab"
-                      data-stage-tab="bots"
-                      aria-selected={false}
-                      onClick={() => { activity.current = Date.now(); setStageView('bots') }}
-                    >
-                      <span>Bot 会话</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      className="wall-tab active"
-                      data-stage-tab="items"
-                      aria-selected={true}
-                      onClick={() => { activity.current = Date.now(); setStageView('items') }}
-                    >
-                      {workNeedsAttention && <i className="led needs wall-tab-dot" aria-hidden="true" />}
-                      <span>工作事项</span>
-                      <span className="wall-tab-badge">
-                        {workSynced ? workItemsSummary.openCount : '—'}
-                      </span>
-                    </button>
-                  </div>
+                  {renderStageTabs('items')}
                   {workItemsMeta.errors.length > 0 ? (
                     <span className="wi-err-pill" title={workItemsMeta.errors.join('；')} data-work-errors="true">
                       <i className="led needs" aria-hidden="true" />
@@ -1335,6 +1391,13 @@ function App() {
               })}
             </section>
           </div>
+        ) : stageView === 'signals' ? (
+          <SignalsStage
+            signals={signals}
+            now={now}
+            selectedId={selected.type === 'signal' ? selected.id : null}
+            onSelectSignal={id => pick({ type: 'signal', id })}
+          />
         ) : (
           <WorkItemsStage
             workItems={workItems}
@@ -1403,21 +1466,21 @@ function App() {
         <header className="inspector-top">
           <div className="inspector-head-main">
             <div className="inspector-eyebrow-row">
-              <span className={`eyebrow inspector-eyebrow ${item ? 'needs' : workItem ? (workItem.tags.includes('blocked') ? 'error' : workItem.status === 'needs-you' ? 'needs' : 'running') : botTone ?? ''}`}>
-                {(item || workItem || bot) && <i className="led" />}
+              <span className={`eyebrow inspector-eyebrow ${item ? 'needs' : workItem ? (workItem.tags.includes('blocked') ? 'error' : workItem.status === 'needs-you' ? 'needs' : 'running') : signal ? signalStatusMeta[signal.effectiveStatus].tone : selected.type === 'faults' && faultSummary.total > 0 ? 'error' : botTone ?? ''}`}>
+                {(item || workItem || bot || signal || (selected.type === 'faults' && faultSummary.total > 0)) && <i className="led" />}
                 <span>{inspectorEyebrow}</span>
               </span>
               {bot && botErrorAcked && <span className="acked-error-badge" data-error-acked="true">已确认故障</span>}
             </div>
             <div className="inspector-title">
               {bot && <BotAvatarView bot={bot} light={botTone!} />}
-              <h1 className={item || workItem || bot ? 'sensitive' : ''}>{inspectorHeading}</h1>
+              <h1 className={item || workItem || bot || signal ? 'sensitive' : ''}>{inspectorHeading}</h1>
             </div>
           </div>
           <button
             className="btn-secondary mac-jump"
-            disabled={!focusTarget || privacy}
-            onClick={() => void focus(focusTarget)}
+            disabled={!macJumpEnabled}
+            onClick={handleMacJump}
           >
             切到 Mac ↗
           </button>
@@ -1469,6 +1532,23 @@ function App() {
             <div className="inspector-view" key={inspectorKey}>
               {sessions ? (
                 <SessionList sessions={sessions} now={now} onFocus={focus} errorAcked={botErrorAcked} />
+              ) : selected.type === 'signal' ? (
+                <SignalInspector
+                  signal={signal}
+                  now={now}
+                  offline={offline}
+                  privacy={privacy}
+                  hasLinkedItem={Boolean(linkedSignalItem)}
+                  onOpenItem={num => pick(workItems.some(w => w.number === num) ? { type: 'workItem', number: num } : { type: 'item', number: num })}
+                  onOpenLink={openLink}
+                />
+              ) : selected.type === 'faults' ? (
+                <FaultsInspector
+                  summary={faultSummary}
+                  now={now}
+                  onPickBot={b => pick({ type: 'bot', id: b.id }, b.sessions)}
+                  onPickSignal={id => pick({ type: 'signal', id })}
+                />
               ) : selected.type === 'telemetry' ? (
                 <TelemetryView
                   telemetry={telemetry}

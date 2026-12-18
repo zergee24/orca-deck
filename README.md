@@ -66,7 +66,7 @@ ORCA DECK 从架构层坚持 **本地优先、最小权限、零隐私外泄**�
 ## 环境要求
 
 - **Mac 主机**：macOS（已登录图形会话）
-- **Node.js**：`>= 22`（推荐 **Node 24**，使用内置 `node:sqlite` 只读同步侧边栏排序，并原生执行 TypeScript）
+- **Node.js**：`>= 22.13.0`（原生内置 `node:sqlite` 免实验 flag，推荐 **Node 24**；用于只读同步 Orca 侧边栏 Bot 排序，且原生运行 TypeScript）
 - **Orca App**：已安装并在本机运行（默认 CLI 路径 `/Applications/Orca.app/Contents/Resources/bin/orca`，可通过 `ORCA_BIN` 覆盖）
 - **按模式附加要求**：
   - **本机浏览器模式（`browser`）**：任意现代浏览器（安装 Chrome / Edge / Chromium 时支持独立无地址栏 App 窗口），**无需 `adb`、无需证书**
@@ -223,6 +223,63 @@ adb -s <DEVICE_SERIAL> reverse --remove tcp:3722
    ```
 3. 在平板副屏（`adb` 模式自动显示，或 `browser` 模式访问 `http://localhost:3722/?mic=1`）点击顶栏 **MIC** 胶囊即可一键切换长开 / 静音。
    - 如需指定自定义虚拟设备名，可设置环境变量 `ORCA_DECK_MIC_DEVICE`（默认仅匹配 `BlackHole 2ch` / `BlackHole` 虚拟双工设备）。
+
+---
+
+## 通用态势引擎（Deck Signals · 通道 A）
+
+左主舞台提供同级等宽三视图：**`BOT | 事项 | 态势`**。`态势` 视图通过本地文件目录（纯通道 A，无 HTTP 写入接口）汇聚外部巡检与健康信号，按「太平静默、有事亮灯、防假绿」呈现：
+
+- **实时信号目录**：`~/.config/orca-deck/signals/*.json`（可通过 `ORCA_DECK_SIGNALS_DIR` 覆写，目录可选）。生产者建议采用原子写入（先写 `.tmp.<pid>` 再 `rename`）。
+- **应有信号预期清单（防缺失假绿）**：`~/.config/orca-deck/signals.expected.json`（可通过 `ORCA_DECK_SIGNALS_EXPECTED` 覆写，文件可选）。凡清单中声明但信号目录中缺失 `<id>.json` 的信号，服务端自动生成 `effectiveStatus: "stale"` 告警卡（`从未上报或信号文件缺失`）。
+- **时钟主动超期与工作日放宽**：服务端追踪最近的 `nextExpiryAt` 并结合周期重算，在 `updatedAt + staleAfterSec * 1000` 到达后自动降级为 `stale` 并广播 SSE（不依赖文件变更）。设置 `"activeDays": "weekdays"` 时，周六、周日及周一上午（12:00 前）自动放宽 48 小时以防周末误报。
+- **时间戳与安全边界**：
+  - `updatedAt` 须为毫秒量级安全整数（`>= 1_000_000_000_000`）且不得超前当前时间 5 分钟以上，否则强制降级为 `unknown` 并提示「时间戳异常」；
+  - 单文件上限 `256 KB`、最多 `32` 个信号文件、拒绝符号链接逃逸目录；单文件损坏仅生成该 `id` 的隔离 `unknown` 异常卡，不影响其余正常信号；
+  - 字段服务端自动截断防溢出：`title` ≤ 24 字、`group` ≤ 8 字、`headline` ≤ 40 字、`metric.label` ≤ 8 字、`metric.value` ≤ 12 字符、`alert.text` ≤ 60 字；
+  - `deepLink` 仅允许 `http(s)://` 与 `orca://` 协议，点击统一经服务端在 Mac 侧唤起打开（`POST /api/open-link`），绝不在平板浏览器直接弹出；
+  - 仅 `effectiveStatus === "error"` 累加到顶栏「故障」KPI 读数（`warn` / `stale` / `unknown` 不计入故障红灯），左主舞台永不自动强制切换 Tab。
+
+### 信号文件与预期清单模板
+
+信号文件示例（`~/.config/orca-deck/signals/example-patrol.json`）：
+
+```json
+{
+  "id": "example-patrol",
+  "group": "巡检",
+  "title": "核心链路巡检",
+  "status": "ok",
+  "headline": "全部探针正常，延迟平稳",
+  "updatedAt": 1766040000000,
+  "staleAfterSec": 72000,
+  "activeDays": "daily",
+  "priority": 80,
+  "itemNumber": 100,
+  "deepLink": "https://example.invalid/dashboard",
+  "metrics": [
+    { "label": "可用率", "value": "99.9%", "delta": "+0.1%", "tone": "ok" },
+    { "label": "P95 延迟", "value": "142ms", "tone": "neutral" }
+  ],
+  "alerts": []
+}
+```
+
+预期清单模板（`~/.config/orca-deck/signals.expected.json`，空清单为 `[]`）：
+
+```json
+[
+  {
+    "id": "example-patrol",
+    "group": "巡检",
+    "title": "核心链路巡检",
+    "staleAfterSec": 72000,
+    "activeDays": "daily",
+    "itemNumber": 100,
+    "priority": 80
+  }
+]
+```
 
 ---
 

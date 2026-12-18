@@ -20,6 +20,7 @@ import { Deck } from './deck.ts'
 import { checkDistFreshness, formatDistWarning, RUNTIME_DIST_SOURCE_ENTRIES } from './dist-check.ts'
 import { Web } from './http.ts'
 import { MicBridge } from './mic.ts'
+import { SignalsEngine } from './signals.ts'
 
 export type KeepaliveController = { start(): void; stop(): void }
 
@@ -31,6 +32,7 @@ export type StartDeckServerOptions = {
   distDir?: string
   orca?: Orca
   mic?: MicBridge
+  signals?: SignalsEngine
   networkInterfacesFn?: typeof networkInterfaces
   createAdbKeepalive?: (opts: { usbPort: number }) => KeepaliveController
   log?: (line: string) => void
@@ -113,7 +115,13 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
   }
 
   const access = new Access(directory)
-  const deck = new Deck(options.orca ?? new Orca(), directory, () => web.broadcast())
+  let deck!: Deck
+  const signals = options.signals ?? new SignalsEngine({
+    configDir: directory,
+    env,
+    onChange: () => deck?.syncSignals()
+  })
+  deck = new Deck(options.orca ?? new Orca(), directory, () => web.broadcast(), undefined, undefined, undefined, signals)
   deck.snapshot.mode = mode
   const mic = options.mic ?? new MicBridge({
     configDir: directory,

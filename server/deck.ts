@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { summarizeWorkItems } from '../shared/briefing.ts'
-import { compareSessions, emptyTelemetry, eventKey, type Bot, type Decision, type Delivery, type Item, type Snapshot, type Source } from '../shared/types.ts'
+import { compareSessions, emptySignalsSnapshot, emptyTelemetry, eventKey, type Bot, type Decision, type Delivery, type Item, type Snapshot, type Source } from '../shared/types.ts'
 import { makeBody, matches } from '../shared/decision.ts'
 import { AvatarStore, type AvatarFile } from './avatars.ts'
 import { envelope, Orca, type Run } from './cli.ts'
@@ -8,6 +8,7 @@ import { readJson, saveJson } from './files.ts'
 import { aggregateWorkItems, parseTimestamp, type RawOrchestrationRun, type RawWorkEntry } from './items.ts'
 import { automationsFrom, detailFrom, itemFrom, objectId, quotasFrom, rawChat, rows, targetArgs, worktreesFrom, type Target } from './model.ts'
 import { readBotSidebarOrder, sortBotsBySidebarOrder } from './sidebar-order.ts'
+import { sanitizeDeepLink, SignalsEngine } from './signals.ts'
 import { TelemetrySampler } from './telemetry.ts'
 
 export class HttpError extends Error {
@@ -40,6 +41,7 @@ export class Deck {
   private avatars: AvatarStore
   private readSidebarOrder: () => ReadonlyMap<string, number>
   private telemetry: TelemetrySampler
+  private signals: SignalsEngine
   private lastTelemetryAt = 0
   private lastTelemetrySig = ''
   private lastAvatarRefresh = 0
@@ -77,7 +79,8 @@ export class Deck {
     workItems: [],
     workItemsSummary: summarizeWorkItems([]),
     workItemsMeta: { syncedAt: null, refreshing: false, errors: [], partial: false },
-    orchestrationGoals: []
+    orchestrationGoals: [],
+    signals: emptySignalsSnapshot()
   }
 
   constructor(
@@ -87,8 +90,14 @@ export class Deck {
     avatars = new AvatarStore(),
     readSidebarOrder: () => ReadonlyMap<string, number> = () => readBotSidebarOrder(),
     telemetry = new TelemetrySampler(),
+    signals?: SignalsEngine,
   ) {
     this.cli = cli; this.notify = notify; this.avatars = avatars; this.readSidebarOrder = readSidebarOrder; this.telemetry = telemetry
+    this.signals = signals ?? new SignalsEngine({
+      configDir: dir,
+      onChange: () => this.syncSignals()
+    })
+    this.snapshot.signals = this.signals.current()
     this.storage = join(dir, 'deliveries.json')
     this.pinnedStorage = join(dir, 'pinned-items.json')
     this.ledger = readJson<Delivery[]>(this.storage, []).map(d => d.state === 'sending' ? { ...d, state: 'unknown' } : d)
@@ -110,6 +119,7 @@ export class Deck {
 
   start() {
     this.refreshTelemetry(true)
+    this.signals.start()
     this.telemetryTimer = setInterval(() => this.refreshTelemetry(), 2_000)
     this.timer = setInterval(() => void this.tick(), 1000)
     void this.tick()
@@ -118,6 +128,12 @@ export class Deck {
   stop() {
     clearInterval(this.timer)
     clearInterval(this.telemetryTimer)
+    this.signals.stop()
+  }
+
+  syncSignals() {
+    this.snapshot.signals = this.signals.current()
+    this.publish()
   }
 
   private refreshTelemetry(force = false) {
@@ -258,6 +274,7 @@ export class Deck {
         await this.refreshWorkItems()
       }
       this.refreshTelemetry()
+      this.signals.checkExpiry()
     } finally { this.busy = false }
   }
 
@@ -620,6 +637,20 @@ export class Deck {
       const open = await this.cli.system('/usr/bin/open', ['-a', 'Orca'])
       if (open.code !== 0) throw new HttpError(502, 'Orca 内切换已请求，Mac 前台请求失败')
       return { message: '已请求 Mac 切换 · 锁屏时请在 Mac 解锁' }
+    })
+  }
+
+  async openLink(rawUrl: unknown, valid: () => boolean) {
+    const safeUrl = sanitizeDeepLink(rawUrl)
+    if (!safeUrl) throw new HttpError(422, '仅支持 http(s):// 或 orca:// 安全链接')
+    return this.cli.queue.run(async () => {
+      if (!valid()) throw new HttpError(401, '设备已撤销')
+      const wake = await this.cli.system('/usr/bin/caffeinate', ['-u', '-t', '2'])
+      if (wake.code !== 0) throw new HttpError(502, 'Mac 唤屏请求失败')
+      if (!valid()) throw new HttpError(401, '设备已撤销')
+      const open = await this.cli.system('/usr/bin/open', [safeUrl])
+      if (open.code !== 0) throw new HttpError(502, 'Mac 打开链接失败')
+      return { message: '已请求 Mac 打开链接 · 锁屏时请在 Mac 解锁' }
     })
   }
 

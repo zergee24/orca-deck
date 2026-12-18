@@ -5,7 +5,7 @@ import {
 } from '../shared/activity.ts'
 import {
   lightOrder, STALL_THRESHOLD_MS, stateText,
-  type Answer, type Bot, type Detail, type Item, type Light, type Quota, type Session, type Telemetry, type Window
+  type Answer, type Bot, type DeckSignalView, type Detail, type Item, type Light, type Quota, type Session, type SignalsSnapshot, type Telemetry, type Window
 } from '../shared/types.ts'
 
 export {
@@ -116,6 +116,59 @@ export function botLight(
 
 export const botRunningCount = (bot: Pick<Bot, 'sessions'>): number =>
   bot.sessions.filter(session => session.light === 'running').length
+
+export type FaultSource =
+  | { kind: 'bot'; bot: Bot; at: number | null }
+  | { kind: 'signal'; signal: DeckSignalView; label: string }
+
+export type FaultSummary = {
+  total: number
+  botCount: number
+  signalCount: number
+  sources: FaultSource[]
+}
+
+export function summarizeFaults(
+  bots: readonly Bot[],
+  items: Item[],
+  signals: SignalsSnapshot | undefined,
+  ackedErrors?: AckedErrors,
+  now?: number,
+  ttlMs = ERROR_ALERT_TTL_MS
+): FaultSummary {
+  const sources: FaultSource[] = []
+  let botCount = 0
+  for (const bot of bots) {
+    if (botLight(bot, items, ackedErrors, now, ttlMs) === 'error') {
+      botCount++
+      sources.push({ kind: 'bot', bot, at: botAlertErrorAt(bot, now, ttlMs) })
+    }
+  }
+  const signalErrors = (signals?.items ?? []).filter(sig => sig.effectiveStatus === 'error')
+  for (const sig of signalErrors) {
+    sources.push({ kind: 'signal', signal: sig, label: `态势 · ${sig.title}` })
+  }
+  const signalCount = signalErrors.length
+  return {
+    total: botCount + signalCount,
+    botCount,
+    signalCount,
+    sources
+  }
+}
+
+export type SignalTabBadge = {
+  tone: 'silent' | 'warn' | 'error'
+  count: number
+}
+
+export function signalTabBadge(signals: SignalsSnapshot | undefined): SignalTabBadge {
+  if (!signals) return { tone: 'silent', count: 0 }
+  if (signals.summary.error > 0) return { tone: 'error', count: signals.summary.error }
+  const warnish = signals.summary.warn + signals.summary.stale + signals.summary.unknown
+  if (warnish > 0) return { tone: 'warn', count: warnish }
+  return { tone: 'silent', count: 0 }
+}
 export const tileTone = (light: Light, seen: boolean): Light => light === 'unread' && seen ? 'idle' : light
 export const primaryText = (light: Light) => stateText[light === 'unread' ? 'idle' : light]
 export const tileStateLabel = (light: Light, runningSessions: number, elapsedText?: string): string => {

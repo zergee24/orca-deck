@@ -203,6 +203,10 @@ export class Web {
           fields(input, ['target'])
           return json(res, 200, await this.deck.focus(input.target, valid))
         }
+        if (path === '/api/open-link') {
+          fields(input, ['url'])
+          return json(res, 200, await this.deck.openLink(input.url, valid))
+        }
         if (path === '/api/items/refresh') {
           fields(input, [])
           const refreshed = await this.deck.refreshWorkItemsNow()

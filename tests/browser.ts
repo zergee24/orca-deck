@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { chromium } from 'playwright-core'
+import { emptySignalsSnapshot } from '../shared/types.ts'
 import { Access } from '../server/access.ts'
 import { Deck } from '../server/deck.ts'
 import { Web } from '../server/http.ts'
 import { MicBridge } from '../server/mic.ts'
+import { readSignalsSnapshot } from '../server/signals.ts'
 import { TelemetrySampler } from '../server/telemetry.ts'
 import { aggregateWorkItems } from '../server/items.ts'
 import { bot, chat, item, stub, worktree } from './fixtures.ts'
@@ -1243,7 +1245,7 @@ try {
   web.broadcast()
 
   // Capture Bot wall top Y before switching to Work Items (must align pixel-for-pixel <= 1px)
-  const botWallTopY = await page.evaluate(() => document.querySelector('.bot-grid')!.getBoundingClientRect().top)
+  const botWallTopY = await page.evaluate(() => document.querySelector('.bot-grid')!.getBoundingClientRect().top - document.querySelector('.deck')!.getBoundingClientRect().top)
 
   // Switch same-slot left stage to「工作事项」(Level 1: 3×3 Open Status Overview Board, NO 2nd summary bar)
   await page.locator('[data-stage-tab="items"]').click()
@@ -1259,7 +1261,7 @@ try {
   assert.equal(await page.locator('[data-status-card="needs_decision"]').getAttribute('data-status-count'), '1')
 
   // Verify Bot wall top Y vs Work Items L1 3×3 grid top Y (<= 1px) + Y900 4 HIG vertical lines & 0 overflow
-  const wiGridTopY = await page.evaluate(() => document.querySelector('.wi-status-grid')!.getBoundingClientRect().top)
+  const wiGridTopY = await page.evaluate(() => document.querySelector('.wi-status-grid')!.getBoundingClientRect().top - document.querySelector('.deck')!.getBoundingClientRect().top)
   const topAlignDelta = Math.abs(wiGridTopY - botWallTopY)
   assert(topAlignDelta <= 1, `Bot wall top (${botWallTopY}) vs Work Items L1 grid top (${wiGridTopY}) delta=${topAlignDelta}`)
   console.log(`Y900 Bot Wall vs Work Items L1 Grid Top Y: bot=${botWallTopY.toFixed(1)}px / workL1=${wiGridTopY.toFixed(1)}px (delta=${topAlignDelta.toFixed(1)}px)`)
@@ -1437,6 +1439,197 @@ try {
   await page.locator('.bot-grid').waitFor()
   await page.setViewportSize({ width: 1536, height: 1024 })
 
+  // Deck Signals (Step 1): 3 equal-width tabs (BOT | 事项 | 态势), Empty State, Long-Text Signals, Fault KPI Integration & Mac Open-Link
+  // 1) Verify empty signals state (Calm Tech silent tab badge, onboarding card, 173.0px top alignment, 4 HIG lines)
+  assert.equal(await page.locator('[data-signals-tab-badge]').count(), 0)
+  const threeTabWidths = await page.locator('.wall-tabs .wall-tab').evaluateAll(els => els.map(el => el.getBoundingClientRect().width))
+  assert.equal(threeTabWidths.length, 3)
+  assert(Math.max(...threeTabWidths) - Math.min(...threeTabWidths) <= 1.5, `tabs not equal width: ${threeTabWidths}`)
+
+  await page.locator('[data-stage-tab="signals"]').click()
+  await page.locator('[data-signals-empty="true"]').waitFor()
+  assert.equal(await page.locator('.wall-nav [data-work-refresh]').count(), 0)
+  const emptySigTopY = await page.evaluate(() => document.querySelector('.signals-stage')!.getBoundingClientRect().top - document.querySelector('.deck')!.getBoundingClientRect().top)
+  assert(Math.abs(emptySigTopY - botWallTopY) <= 1, `Empty signals top (${emptySigTopY}) vs bot (${botWallTopY})`)
+
+  // 2) Inject synthetic normal/warn/error/missing-stale + extra-long text signals via Channel A files
+  const sigDir = join(directory, 'e2e-signals')
+  const sigExpected = join(directory, 'e2e-signals.expected.json')
+  mkdirSync(sigDir, { recursive: true })
+  const sigNow = await page.evaluate(() => Date.now())
+  writeFileSync(sigExpected, JSON.stringify([
+    { id: 'sig-missing', group: '超长预期分组名', title: '预期但缺失文件的防假绿验证信号标题名称超长截断测试', staleAfterSec: 7200, activeDays: 'daily', priority: 70 }
+  ]))
+  writeFileSync(join(sigDir, 'sig-error.json'), JSON.stringify({
+    id: 'sig-error',
+    group: '核心巡检超级长分组',
+    title: '合成核心链路定时巡检超长标题测试二十四个字截断验证边界',
+    status: 'error',
+    headline: '这是一个故意超出四十字符上限的合成故障摘要用来验证服务端截断和前端四档视口零溢出渲染效果',
+    updatedAt: sigNow - 120_000,
+    staleAfterSec: 3600,
+    activeDays: 'daily',
+    priority: 100,
+    itemNumber: 1701,
+    deepLink: 'https://example.invalid/patrol/detail',
+    metrics: [
+      { label: '入口可用率超长标签', value: '91.234567890123%', delta: '-8.7654321%', tone: 'error' },
+      { label: '下游报错数', value: '18', delta: '+18', tone: 'error' },
+      { label: 'P95延迟', value: '420ms', tone: 'warn' },
+      { label: '探针通过', value: '14/16', tone: 'neutral' }
+    ],
+    alerts: [
+      { level: 'error', text: '这是一条故意超过六十字符限制的合成故障告警明细文本用于核验截断后在卡片和右侧栏均不发生任何水平或垂直溢出问题' },
+      { level: 'warn', text: '次要告警：重试队列堆积 12 条' }
+    ]
+  }))
+  writeFileSync(join(sigDir, 'sig-warn.json'), JSON.stringify({
+    id: 'sig-warn',
+    group: '集群',
+    title: '合成设备池在线健康巡检',
+    status: 'warn',
+    headline: '2 台设备待唤醒，其余采集正常',
+    updatedAt: sigNow - 300_000,
+    staleAfterSec: 3600,
+    activeDays: 'weekdays',
+    priority: 80,
+    deepLink: 'orca://item/1701',
+    metrics: [
+      { label: '在线率', value: '94.0%', delta: '-2%', tone: 'warn' },
+      { label: '就绪节点', value: '47/50', tone: 'ok' }
+    ],
+    alerts: [
+      { level: 'warn', text: '节点 #12 与 #28 连续两轮心跳延迟偏高' }
+    ]
+  }))
+  writeFileSync(join(sigDir, 'sig-ok.json'), JSON.stringify({
+    id: 'sig-ok',
+    group: '网关',
+    title: '合成边缘网关探针',
+    status: 'ok',
+    headline: '全部节点绿灯运行，响应稳定',
+    updatedAt: sigNow - 60_000,
+    staleAfterSec: 3600,
+    activeDays: 'daily',
+    priority: 60,
+    metrics: [
+      { label: '可用率', value: '100%', tone: 'ok' },
+      { label: '平均耗时', value: '38ms', tone: 'ok' }
+    ],
+    alerts: []
+  }))
+
+  const syntheticSignals = readSignalsSnapshot({ signalsDir: sigDir, expectedFile: sigExpected, now: sigNow })
+  assert.deepEqual(syntheticSignals.summary, { total: 4, ok: 1, warn: 1, error: 1, stale: 1, unknown: 0 })
+  deck.snapshot.signals = syntheticSignals
+  web.broadcast()
+
+  await page.locator('[data-signals-view="grid"]').waitFor()
+  assert.equal(await page.locator('.signal-card').count(), 4)
+  assert.equal(await page.locator('[data-signals-tab-badge="error"]').textContent(), '1')
+  assert.match((await page.locator('[data-signals-summary="true"]').textContent()) ?? '', /1 项故障.*1 项告警.*1 项超期/)
+
+  // Verify Y900 1536×1024 top Y alignment across BOT / 事项 / 态势 (<= 1px, ~173.0px) and 4 HIG vertical lines (0.0px delta)
+  const sigY900 = await page.evaluate(() => {
+    const html = document.documentElement
+    const deckEl = document.querySelector('.deck')!
+    const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect()
+    const brand = rect('.identity')
+    const wallTitle = rect('.wall-title')
+    const stage = rect('.signals-stage')
+    const grid = rect('.signals-grid')
+    const autoBar = rect('.auto-bar')
+    const kpi = rect('.kpi-capsule')
+    const quota = rect('.quota-mini')
+    const clock = rect('.clock')
+    const inspector = rect('.inspector')
+    const minBtn = Math.min(...[...document.querySelectorAll('button')].filter(b => b.offsetHeight).map(b => b.offsetHeight))
+    const cardsOverflow = [...document.querySelectorAll('.signal-card')].some(c => c.scrollWidth > c.clientWidth + 1)
+    return {
+      doc: [html.scrollWidth, html.scrollHeight],
+      deck: [deckEl.scrollWidth, deckEl.scrollHeight],
+      minBtn,
+      cardsOverflow,
+      stageTopY: stage.top - deckEl.getBoundingClientRect().top,
+      gridTopY: grid.top - deckEl.getBoundingClientRect().top,
+      lines: [brand.left, kpi.right, quota.left, clock.right],
+      maxDelta: Math.max(
+        Math.abs(brand.left - wallTitle.left),
+        Math.abs(brand.left - stage.left),
+        Math.abs(brand.left - autoBar.left),
+        Math.abs(kpi.right - stage.right),
+        Math.abs(quota.left - inspector.left),
+        Math.abs(clock.right - inspector.right)
+      )
+    }
+  })
+  assert.deepEqual(sigY900.doc, [1536, 1024])
+  assert.deepEqual(sigY900.deck, [1536, 1024])
+  assert.equal(sigY900.cardsOverflow, false)
+  assert(sigY900.minBtn >= 48, `sigY900 minBtn=${sigY900.minBtn}`)
+  assert(sigY900.maxDelta <= 0.1, JSON.stringify(sigY900))
+  assert(Math.abs(sigY900.gridTopY - botWallTopY) <= 1, `Signals top (${sigY900.gridTopY}) vs bot (${botWallTopY})`)
+  assert(Math.abs(sigY900.gridTopY - wiGridTopY) <= 1, `Signals top (${sigY900.gridTopY}) vs workL1 (${wiGridTopY})`)
+  console.log(`Y900 3-Tab Top Y (BOT / 事项 / 态势): ${botWallTopY.toFixed(1)}px / ${wiGridTopY.toFixed(1)}px / ${sigY900.gridTopY.toFixed(1)}px (delta=${Math.max(Math.abs(wiGridTopY - botWallTopY), Math.abs(sigY900.gridTopY - botWallTopY)).toFixed(1)}px) | 4 HIG lines: ${sigY900.lines.map(n => n.toFixed(1) + 'px').join(' / ')} (max delta=${sigY900.maxDelta.toFixed(1)}px)`)
+
+  // Click signal card -> Right Inspector details + Mac open-link API (never window.open)
+  let openLinkCalls: string[] = []
+  await page.evaluate(() => {
+    let windowOpenCount = 0
+    Object.defineProperty(window, '__windowOpenCount', { get: () => windowOpenCount, configurable: true })
+    window.open = () => { windowOpenCount++; return null }
+  })
+  await page.route('**/api/open-link', async route => {
+    openLinkCalls.push(String(route.request().postDataJSON()?.url ?? ''))
+    await route.fulfill({ json: { message: '已请求 Mac 打开链接 · 锁屏时请在 Mac 解锁' } })
+  })
+  await page.locator('[data-signal-id="sig-error"]').click()
+  await page.locator('[data-signal-inspector="sig-error"]').waitFor()
+  assert.match((await page.locator('.inspector-eyebrow').textContent()) ?? '', /LIVE · 态势 · 故障/)
+  await page.locator('[data-signal-open-mac="true"]').click()
+  await page.locator('.toast').filter({ hasText: /已请求 Mac 打开链接/ }).waitFor()
+  assert.deepEqual(openLinkCalls, ['https://example.invalid/patrol/detail'])
+  assert.equal(await page.evaluate(() => Number(Reflect.get(window, '__windowOpenCount'))), 0)
+  await page.unroute('**/api/open-link')
+
+  // Switch back to BOT tab, verify top-bar Fault KPI includes ONLY signal error (+1 to 1 bot error = 2, NOT warn/stale),
+  // and clicking Fault KPI lists「态势 · ...」without ever auto-switching left stage tab!
+  await page.locator('[data-stage-tab="bots"]').click()
+  await page.locator('.bot-grid').waitFor()
+  assert.equal(await page.locator('[data-kpi-faults="true"] b').textContent(), '2')
+  await page.locator('[data-kpi-faults="true"]').click()
+  await page.locator('[data-faults-inspector="active"]').waitFor()
+  assert.match((await page.locator('[data-fault-source="signal:sig-error"]').textContent()) ?? '', /态势 · /)
+  await page.locator('[data-fault-source="signal:sig-error"]').click()
+  await page.locator('[data-signal-inspector="sig-error"]').waitFor()
+  // Left stage MUST still be on BOT wall (never auto-switched)
+  assert.equal(await page.locator('.bot-grid').count(), 1)
+  assert.equal(await page.locator('[data-stage-tab="bots"]').getAttribute('aria-selected'), 'true')
+
+  // Verify 1280×800 zero overflow on Signals view with long-text samples
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.locator('[data-stage-tab="signals"]').click()
+  await page.locator('[data-signals-view="grid"]').waitFor()
+  const sig1280 = await page.evaluate(() => {
+    const html = document.documentElement
+    const deckEl = document.querySelector('.deck')!
+    const cardsOverflow = [...document.querySelectorAll('.signal-card')].some(c => c.scrollWidth > c.clientWidth + 1)
+    const inspScroll = document.querySelector('.inspector-scroll')!
+    return {
+      doc: [html.scrollWidth, html.scrollHeight],
+      deck: [deckEl.scrollWidth, deckEl.scrollHeight],
+      cardsOverflow,
+      inspHOverflow: inspScroll.scrollWidth > inspScroll.clientWidth + 1
+    }
+  })
+  assert.deepEqual(sig1280.doc, [1280, 800])
+  assert.deepEqual(sig1280.deck, [1280, 800])
+  assert.equal(sig1280.cardsOverflow, false)
+  assert.equal(sig1280.inspHOverflow, false)
+  await page.locator('[data-stage-tab="bots"]').click()
+  await page.locator('.bot-grid').waitFor()
+  await page.setViewportSize({ width: 1536, height: 1024 })
+
   // Compact landscape verification for iPlay 40 (1143×686 @ 280dpi & 1000×600 @ 320dpi)
   const verifyCompactViewport = async (width: number, height: number) => {
     await page.setViewportSize({ width, height })
@@ -1601,11 +1794,30 @@ try {
     assert.deepEqual(wiCompactBrief, [width, height], `${width}x${height} work items briefing overflow`)
     await page.locator('[data-briefing-close="true"]').click()
     await page.locator('[data-wi-back="true"]').click()
+
+    // 6) Signals view with long-text samples zero overflow on compact viewport
+    await page.locator('[data-stage-tab="signals"]').click()
+    await page.locator('[data-signals-view="grid"]').waitFor()
+    const sigCompact = await page.evaluate(() => {
+      const html = document.documentElement
+      const deckEl = document.querySelector('.deck')!
+      const cardsOverflow = [...document.querySelectorAll('.signal-card')].some(c => c.scrollWidth > c.clientWidth + 1)
+      return {
+        doc: [html.scrollWidth, html.scrollHeight],
+        deck: [deckEl.scrollWidth, deckEl.scrollHeight],
+        cardsOverflow
+      }
+    })
+    assert.deepEqual(sigCompact.doc, [width, height], `${width}x${height} signals doc overflow`)
+    assert.deepEqual(sigCompact.deck, [width, height], `${width}x${height} signals deck overflow`)
+    assert.equal(sigCompact.cardsOverflow, false, `${width}x${height} signals card horizontal overflow`)
     await page.locator('[data-stage-tab="bots"]').click()
     await page.locator('.bot-grid').waitFor()
   }
   await verifyCompactViewport(1143, 686)
   await verifyCompactViewport(1000, 600)
+  deck.snapshot.signals = emptySignalsSnapshot()
+  web.broadcast()
 
   // Verify browser mode pairing copy, one-time direct-open 302 redirect (clean URL) & single-use replay rejection
   const browserAccess = new Access(directory)

@@ -250,6 +250,64 @@ export type MicStatus = {
   level: number;
   error: string | null;
 }
+export type SignalStatus = 'ok' | 'warn' | 'error' | 'stale' | 'unknown'
+export type SignalRawStatus = 'ok' | 'warn' | 'error' | 'unknown'
+export type SignalActiveDays = 'daily' | 'weekdays'
+export type SignalMetricTone = 'ok' | 'warn' | 'error' | 'neutral'
+export type SignalMetric = {
+  label: string
+  value: string
+  delta?: string
+  tone?: SignalMetricTone
+}
+export type SignalAlert = {
+  level: 'warn' | 'error'
+  text: string
+}
+export type DeckSignalView = {
+  id: string
+  group: string
+  title: string
+  status: SignalRawStatus
+  effectiveStatus: SignalStatus
+  headline: string
+  updatedAt: number | null
+  staleAfterSec: number
+  effectiveStaleAfterSec: number
+  activeDays: SignalActiveDays
+  priority: number
+  metrics: SignalMetric[]
+  alerts: SignalAlert[]
+  itemNumber?: number
+  deepLink?: string
+  missing?: boolean
+  stale?: boolean
+  timestampError?: boolean
+  corrupt?: boolean
+  errorDetail?: string
+}
+export type SignalsSummary = {
+  total: number
+  ok: number
+  warn: number
+  error: number
+  stale: number
+  unknown: number
+}
+export type SignalsSnapshot = {
+  items: DeckSignalView[]
+  summary: SignalsSummary
+  errors: string[]
+  nextExpiryAt: number | null
+}
+export function emptySignalsSnapshot(): SignalsSnapshot {
+  return {
+    items: [],
+    summary: { total: 0, ok: 0, warn: 0, error: 0, stale: 0, unknown: 0 },
+    errors: [],
+    nextExpiryAt: null
+  }
+}
 export type Snapshot = {
   bots: Bot[]; standalone: Session[]; items: Item[]; automations: Automation[]; quota: Quota[];
   deliveries: Delivery[]; sources: Record<Source, Freshness>; idle: boolean;
@@ -260,6 +318,7 @@ export type Snapshot = {
   workItemsSummary?: WorkItemsSummary;
   workItemsMeta?: WorkItemsMeta;
   orchestrationGoals?: OrchestrationGoal[];
+  signals?: SignalsSnapshot;
 }
 export const stateText: Record<Light, string> = {
   needs: '待拍板', error: '故障', unread: '有更新', running: '运行中', waiting: '等待外部', idle: '空闲', unknown: '状态待核'
