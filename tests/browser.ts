@@ -1311,6 +1311,53 @@ try {
   assert(wiL1.minBtn >= 48, `wiL1 minBtn=${wiL1.minBtn}`)
   assert(wiL1.maxDelta <= 0.1, JSON.stringify(wiL1))
 
+  // Verify 3×3 status cards: centered central count row + tabular-nums + centered empty hint + left-aligned previews + 0 overflow
+  const wiL1Cards = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('.wi-status-card')]
+    return cards.map(card => {
+      const cardRect = card.getBoundingClientRect()
+      const head = card.querySelector('.wi-sc-head')!
+      const countRow = card.querySelector('.wi-sc-count-row')!
+      const count = card.querySelector('.wi-sc-count')!
+      const unit = card.querySelector('.wi-sc-unit')!
+      const emptyEl = card.querySelector('.wi-sc-empty')
+      const previewEl = card.querySelector('.wi-sc-preview-line')
+      const countRect = count.getBoundingClientRect()
+      const unitRect = unit.getBoundingClientRect()
+      const rowContentCenter = (countRect.left + unitRect.right) / 2
+      const cardCenter = (cardRect.left + cardRect.right) / 2
+      const countStyle = getComputedStyle(count)
+      return {
+        tag: card.getAttribute('data-status-card'),
+        headJustify: getComputedStyle(head).justifyContent,
+        rowJustify: getComputedStyle(countRow).justifyContent,
+        rowTextAlign: getComputedStyle(countRow).textAlign,
+        countFontSize: parseFloat(countStyle.fontSize),
+        tabularNums: countStyle.fontVariantNumeric,
+        centerDelta: Math.abs(rowContentCenter - cardCenter),
+        wrapped: unitRect.top > countRect.bottom - 2 || countRect.height > parseFloat(countStyle.fontSize) * 1.4,
+        emptyTextAlign: emptyEl ? getComputedStyle(emptyEl).textAlign : null,
+        previewTextAlign: previewEl ? getComputedStyle(previewEl).textAlign : null,
+        overflowX: card.scrollWidth > card.clientWidth + 1,
+        overflowY: card.scrollHeight > card.clientHeight + 1
+      }
+    })
+  })
+  assert.equal(wiL1Cards.length, 9)
+  for (const c of wiL1Cards) {
+    assert.equal(c.headJustify, 'space-between', `${c.tag} head justify`)
+    assert.equal(c.rowJustify, 'center', `${c.tag} count-row justify`)
+    assert.equal(c.rowTextAlign, 'center', `${c.tag} count-row text-align`)
+    assert(c.countFontSize >= 40, `${c.tag} Y900 count fontSize=${c.countFontSize}`)
+    assert.match(c.tabularNums, /tabular-nums/, `${c.tag} tabular-nums`)
+    assert(c.centerDelta <= 1.5, `${c.tag} count centerDelta=${c.centerDelta}`)
+    assert.equal(c.wrapped, false, `${c.tag} count-row wrapped`)
+    if (c.emptyTextAlign !== null) assert.equal(c.emptyTextAlign, 'center', `${c.tag} empty text-align`)
+    if (c.previewTextAlign !== null) assert.equal(c.previewTextAlign, 'left', `${c.tag} preview text-align`)
+    assert.equal(c.overflowX, false, `${c.tag} card horizontal overflow`)
+    assert.equal(c.overflowY, false, `${c.tag} card vertical overflow`)
+  }
+
   // Drill down Level 1 -> Level 2 by clicking「待决策」card (back button lives in Row 1 .wall-nav, NO 3-row header stack)
   await page.locator('[data-status-card="needs_decision"]').click()
   await page.locator('[data-work-view="list"]').waitFor()
@@ -2098,8 +2145,32 @@ try {
     // 5) Work Items (Level 1 Overview, Level 2 List & Independent Briefing) zero overflow on compact viewport
     await page.locator('[data-stage-tab="items"]').click()
     await page.locator('[data-work-view="overview"]').waitFor()
-    const wiCompactL1 = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
-    assert.deepEqual(wiCompactL1, [width, height], `${width}x${height} work items L1 overflow`)
+    const wiCompactL1 = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.wi-status-card')]
+      return {
+        doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight],
+        cardsBad: cards.filter(card => {
+          const cardRect = card.getBoundingClientRect()
+          const countRow = card.querySelector('.wi-sc-count-row')!
+          const count = card.querySelector('.wi-sc-count')!
+          const unit = card.querySelector('.wi-sc-unit')!
+          const countRect = count.getBoundingClientRect()
+          const unitRect = unit.getBoundingClientRect()
+          const rowContentCenter = (countRect.left + unitRect.right) / 2
+          const cardCenter = (cardRect.left + cardRect.right) / 2
+          const wrapped = unitRect.top > countRect.bottom - 2 || unitRect.right > cardRect.right + 1 || countRect.left < cardRect.left - 1
+          return (
+            card.scrollWidth > card.clientWidth + 1 ||
+            card.scrollHeight > card.clientHeight + 1 ||
+            getComputedStyle(countRow).justifyContent !== 'center' ||
+            Math.abs(rowContentCenter - cardCenter) > 1.5 ||
+            wrapped
+          )
+        }).map(c => c.getAttribute('data-status-card'))
+      }
+    })
+    assert.deepEqual(wiCompactL1.doc, [width, height], `${width}x${height} work items L1 overflow`)
+    assert.deepEqual(wiCompactL1.cardsBad, [], `${width}x${height} work items L1 card layout/wrap issue`)
     await page.locator('[data-enter-all-open="true"]').click()
     await page.locator('[data-work-view="list"]').waitFor()
     const wiCompactL2 = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
