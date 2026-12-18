@@ -89,7 +89,7 @@ function primaryCardTone(item: WorkItemRecord): string {
 
 type BriefingSectionKey = 'all' | 'completed' | 'updatedOpen' | 'carriedOver' | 'orchestrations'
 
-export function WorkItemsStage({
+export const WorkItemsStage = React.memo(function WorkItemsStage({
   workItems,
   filteredItems,
   summary,
@@ -284,6 +284,7 @@ export function WorkItemsStage({
                         key={goal.id}
                         type="button"
                         className={`wi-orch-row ${hasRisk ? 'has-risk' : ''} ${goal.linkedItemNumber !== null && selectedNumber === goal.linkedItemNumber ? 'selected' : ''}`}
+                        aria-pressed={goal.linkedItemNumber !== null && selectedNumber === goal.linkedItemNumber}
                         disabled={goal.linkedItemNumber === null}
                         onClick={() => { if (goal.linkedItemNumber !== null) onSelectItem(goal.linkedItemNumber) }}
                       >
@@ -464,7 +465,7 @@ export function WorkItemsStage({
                   data-work-item-number={entry.number}
                   data-pinned={entry.pinned ? 'true' : 'false'}
                 >
-                  <div className="wi-card-top">
+                  <div className="wi-card-top" onClick={() => onSelectItem(entry.number)}>
                     <div className="wi-card-ident">
                       <span className="wi-num mono-inline">#{entry.number}</span>
                       <span className="wi-bot-badge sensitive">{entry.botName}</span>
@@ -534,7 +535,7 @@ export function WorkItemsStage({
       </div>
     </div>
   )
-}
+})
 
 function BriefingItemGroup({
   id,
@@ -570,6 +571,7 @@ function BriefingItemGroup({
               key={entry.uid}
               type="button"
               className={`wi-brow ${selectedNumber === entry.number ? 'selected' : ''}`}
+              aria-pressed={selectedNumber === entry.number}
               data-briefing-item={entry.number}
               onClick={() => onSelectItem(entry.number)}
             >
@@ -602,7 +604,7 @@ function BriefingItemGroup({
   )
 }
 
-export function WorkItemInspector({
+export const WorkItemInspector = React.memo(function WorkItemInspector({
   workItem,
   snapshot,
   csrf,
@@ -1037,4 +1039,4 @@ export function WorkItemInspector({
       )}
     </div>
   )
-}
+})

@@ -79,11 +79,59 @@ export class Web {
     this.deck = deck; this.access = access; this.dist = dist; this.ca = ca; this.mode = mode; this.mic = mic
   }
 
+  private workItemsRevision(): string {
+    const workItems = this.deck.snapshot.workItems ?? []
+    const goals = this.deck.snapshot.orchestrationGoals ?? []
+    const meta = this.deck.snapshot.workItemsMeta
+    const summary = this.deck.snapshot.workItemsSummary
+    let hash = 2166136261
+    const mix = (text: string) => {
+      for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i)
+        hash = Math.imul(hash, 16777619)
+      }
+    }
+    for (let i = 0; i < workItems.length; i++) {
+      const w = workItems[i]
+      mix(w.uid)
+      mix(`:${w.number}:${w.version}:${w.updatedAt}:${w.pinned ? 1 : 0}:${w.status}:${w.tags.length};`)
+    }
+    for (let i = 0; i < goals.length; i++) {
+      const g = goals[i]
+      mix(`g:${g.id}:${g.completed}:${g.total}:${g.failedCount}:${g.blockedCount};`)
+    }
+    const syncedAt = meta?.syncedAt ?? 0
+    const open = summary?.openCount ?? 0
+    const doneToday = summary?.todayCompletedCount ?? 0
+    return `${workItems.length}:${goals.length}:${open}:${doneToday}:${syncedAt}:${(hash >>> 0).toString(36)}`
+  }
+
   private snapshotPayload() {
     return {
       ...this.deck.snapshot,
+      workItemsRevision: this.workItemsRevision(),
       mode: this.mode,
       ...(this.mic ? { mic: this.mic.status() } : {})
+    }
+  }
+
+  private hotSnapshotPayload() {
+    const { workItems: _workItems, orchestrationGoals: _orchestrationGoals, ...hot } = this.deck.snapshot
+    return {
+      ...hot,
+      workItemsRevision: this.workItemsRevision(),
+      mode: this.mode,
+      ...(this.mic ? { mic: this.mic.status() } : {})
+    }
+  }
+
+  private workItemsPayload() {
+    return {
+      workItems: this.deck.snapshot.workItems ?? [],
+      workItemsSummary: this.deck.snapshot.workItemsSummary,
+      workItemsMeta: this.deck.snapshot.workItemsMeta,
+      orchestrationGoals: this.deck.snapshot.orchestrationGoals ?? [],
+      workItemsRevision: this.workItemsRevision()
     }
   }
 
@@ -103,8 +151,14 @@ export class Web {
   }
 
   broadcast() {
-    const payload = JSON.stringify(this.snapshotPayload())
+    const payload = JSON.stringify(this.hotSnapshotPayload())
     for (const stream of this.streams) this.send(stream, 'snapshot', payload)
+  }
+
+  broadcastTelemetry() {
+    if (this.streams.size === 0) return
+    const payload = JSON.stringify(this.deck.snapshot.telemetry)
+    for (const stream of this.streams) this.send(stream, 'telemetry', payload)
   }
 
   heartbeat() { for (const stream of this.streams) this.send(stream, 'heartbeat', '{}') }
@@ -263,6 +317,9 @@ export class Web {
           this.mic?.maybeRefresh()
           return json(res, 200, this.snapshotPayload())
         }
+        if (path === '/api/work-items') {
+          return json(res, 200, this.workItemsPayload())
+        }
         if (path === '/api/mic/status') {
           if (!this.mic) {
             return json(res, 200, {
@@ -282,7 +339,7 @@ export class Web {
           res.write('retry: 3000\n\n')
           this.deck.clients(true)
           this.mic?.maybeRefresh()
-          this.send(stream, 'snapshot', JSON.stringify(this.snapshotPayload()))
+          this.send(stream, 'snapshot', JSON.stringify(this.hotSnapshotPayload()))
           return
         }
         const avatar = /^\/api\/bots\/([A-Za-z0-9_-]{1,128})\/avatar(?:\?v=[A-Za-z0-9_-]{1,32})?$/.exec(path)

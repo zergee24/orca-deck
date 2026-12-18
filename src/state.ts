@@ -416,16 +416,16 @@ export function isSameRightRailSelection(
   a: RightRailSelection | undefined,
   b: RightRailSelection
 ): boolean {
-  if (!a || a.type !== b.type) return false
+  if (!a) return false
+  if ((a.type === 'item' || a.type === 'workItem') && (b.type === 'item' || b.type === 'workItem')) {
+    return a.number === b.number
+  }
+  if (a.type !== b.type) return false
   switch (a.type) {
     case 'bot':
       return b.type === 'bot' && a.id === b.id
     case 'signal':
       return b.type === 'signal' && a.id === b.id
-    case 'item':
-      return b.type === 'item' && a.number === b.number
-    case 'workItem':
-      return b.type === 'workItem' && a.number === b.number
     default:
       return true
   }

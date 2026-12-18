@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beijingPeriodRange, filterWorkItems, formatBeijingDate, summarizeWorkItems, type BriefingPeriod } from '../shared/briefing.ts'
 import { computeQuestionFingerprint, makeBody } from '../shared/decision.ts'
-import { compareSessions, deliveryText, emptySignalsSnapshot, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, workItemTagMeta, type Bot, type ContextLensSnapshot, type ContextMatchCard, type DeckMode, type DeckSignalView, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord } from '../shared/types.ts'
+import { compareSessions, deliveryText, emptySignalsSnapshot, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, workItemTagMeta, type Automation, type Bot, type ContextLensSnapshot, type ContextMatchCard, type DeckMode, type DeckSignalView, type Delivery, type Detail, type Item, type Light, type OrchestrationGoal, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord, type WorkItemsPayload } from '../shared/types.ts'
 import {
   ContextLensSlot, ContextLensView, LENS_PAUSED_KEY, LENS_PERM_DISMISSED_KEY,
   P1_IDLE_RELEASE_MS, resolveRightRailArbitration, StandbyLensFooter, type RightRailSelection
@@ -50,6 +50,165 @@ function countdown(now: number, next: number) {
     : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`
     : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`
 }
+
+class TelemetryStore {
+  private current: Telemetry | undefined = undefined
+  private listeners = new Set<() => void>()
+  get = () => this.current
+  set(next: Telemetry | undefined) {
+    this.current = next
+    for (const listener of this.listeners) listener()
+  }
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+}
+const telemetryStore = new TelemetryStore()
+const noopSubscribe = () => () => {}
+const getUndefinedTelemetry = () => undefined
+
+function useTelemetryAccent(active: boolean, runningCount: number): string {
+  const live = useSyncExternalStore(
+    active ? telemetryStore.subscribe : noopSubscribe,
+    active ? telemetryStore.get : getUndefinedTelemetry
+  )
+  if (!active) return ''
+  const telemetry = live ?? emptyTelemetry(Date.now(), runningCount > 0 ? 'waiting' : 'idle')
+  const speed = speedDisplay(telemetry)
+  return speed.animated ? `accent-speed-${speed.tier}` : 'accent-sky'
+}
+
+const SpeedCapsule = React.memo(function SpeedCapsule({
+  runningCount,
+  selected,
+  onPick
+}: {
+  runningCount: number
+  selected: boolean
+  onPick: () => void
+}) {
+  const live = useSyncExternalStore(telemetryStore.subscribe, telemetryStore.get)
+  const telemetry = live ?? emptyTelemetry(Date.now(), runningCount > 0 ? 'waiting' : 'idle')
+  const speed = speedDisplay(telemetry)
+  return (
+    <button
+      className={`speed-capsule ${speed.tier} ${speed.animated ? 'animated' : ''} ${speed.active ? 'active' : 'dormant'}`}
+      aria-pressed={selected}
+      aria-label={`全军团实时吞吐 ${speed.text} tok/s`}
+      data-speed-phase={telemetry.phase}
+      data-speed-tier={speed.tier}
+      onClick={onPick}
+    >
+      <span className="speed-aurora-b" aria-hidden="true" />
+      <span className="speed-orb" aria-hidden="true">
+        <i className="orb-core" />
+        <i className="orb-swirl" />
+        <i className="orb-flare" />
+      </span>
+      <b className="speed-val">{speed.text}</b>
+      <span className="speed-unit">tok/s<i className="speed-chev" aria-hidden="true">›</i></span>
+    </button>
+  )
+})
+
+const TopClock = React.memo(function TopClock({ wake }: { wake: string }) {
+  const [label, setLabel] = useState(() => shortTime(Date.now()))
+  useEffect(() => {
+    const update = () => {
+      const next = shortTime(Date.now())
+      setLabel(prev => (prev === next ? prev : next))
+    }
+    update()
+    const timer = setInterval(update, 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <div className="clock">
+      <b>{label}</b>
+      <small className="wake-meta" data-wake={wake}><LockIcon /><span>常亮{wake}</span></small>
+    </div>
+  )
+})
+
+const SyncMeta = React.memo(function SyncMeta({ partial, fresh }: { partial: boolean; fresh: number | null }) {
+  const compute = useCallback(() => {
+    if (partial) return '部分未更新'
+    if (fresh === null) return '等待首轮采集'
+    return `已同步 · ${age(Date.now(), fresh)}`
+  }, [partial, fresh])
+  const [text, setText] = useState(compute)
+  useEffect(() => {
+    setText(compute())
+    if (partial || fresh === null) return
+    const timer = setInterval(() => {
+      const next = compute()
+      setText(prev => (prev === next ? prev : next))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [compute, partial, fresh])
+  return <small className="sync-meta">{text}</small>
+})
+
+const AutoBar = React.memo(function AutoBar({
+  next,
+  autoSynced,
+  autoTotal,
+  selected,
+  onPick
+}: {
+  next: Automation | undefined
+  autoSynced: boolean
+  autoTotal: number
+  selected: boolean
+  onPick: () => void
+}) {
+  const [tick, setTick] = useState(() => Date.now())
+  useEffect(() => {
+    if (!next || next.next === null) return
+    const target = next.next
+    setTick(Date.now())
+    const timer = setInterval(() => {
+      const ts = Date.now()
+      const rem = target - ts
+      setTick(prev => {
+        if (rem <= 65_000 || ts - prev >= 15_000) return ts
+        return prev
+      })
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [next?.id, next?.next])
+  const autoProg = automationProgress(tick, next?.next ?? null)
+  return (
+    <button
+      className={`auto-bar ${autoProg ? 'scheduled' : 'empty'} ${autoProg?.imminent ? 'imminent' : ''}`}
+      aria-pressed={selected}
+      onClick={onPick}
+    >
+      <span className="eyebrow auto-eyebrow">AUTO</span>
+      {next && next.next !== null ? (
+        <>
+          <span className="auto-schedule">
+            {shortTime(next.next)} · {autoProg?.due ? '计划时间到' : `还剩 ${countdown(tick, next.next)}`}
+          </span>
+          <span className="auto-name one-line sensitive">{next.name}</span>
+        </>
+      ) : (
+        <span className="auto-empty-text one-line">
+          {!autoSynced ? '等待同步' : autoTotal === 0 ? '暂无已启用任务' : '暂无下次时间'}
+        </span>
+      )}
+      <span className="auto-total">
+        {autoSynced ? (autoTotal === 0 ? '0 项 ›' : `全部 ${autoTotal} 项 ›`) : '— 项 ›'}
+      </span>
+      {autoProg && (
+        <span className={`auto-progress ${autoProg.imminent ? 'imminent' : ''}`} aria-hidden="true">
+          <i style={{ width: `${Math.round(autoProg.ratio * 100)}%` }} />
+        </span>
+      )}
+    </button>
+  )
+})
 
 function LockIcon() {
   return (
@@ -237,10 +396,29 @@ function Pair({ access, onPair }: { access: Access; onPair: (access: Access) => 
 function App() {
   const [access, setAccess] = useState<Access>()
   const [snapshot, setSnapshot] = useState<Snapshot>()
-  const [last, setLast] = useState(Date.now())
+  const [workItemsBundle, setWorkItemsBundle] = useState<{
+    revision: string
+    workItems: WorkItemRecord[]
+    orchestrationGoals: OrchestrationGoal[]
+  }>({ revision: '', workItems: [], orchestrationGoals: [] })
   const [now, setNow] = useState(Date.now())
+  const lastRef = useRef(Date.now())
+  const snapshotRef = useRef(snapshot)
+  snapshotRef.current = snapshot
+  const accessRef = useRef(access)
+  accessRef.current = access
+  const coarseNowRef = useRef(now)
+  const lastAmbientRef = useRef(false)
+  const lastShiftStepRef = useRef(0)
+  const lastOfflineRef = useRef(false)
+  const pulseTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const ritualTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const [privacy, setPrivacy] = useState(() => stored('deck:privacy', false))
+  const privacyRef = useRef(privacy)
+  privacyRef.current = privacy
   const [selection, setSelection] = useState<Selection>()
+  const selectionRef = useRef(selection)
+  selectionRef.current = selection
   const [lensPaused, setLensPaused] = useState(() => stored(LENS_PAUSED_KEY, false))
   const [pinnedLens, setPinnedLens] = useState<ContextLensSnapshot | null>(null)
   const [lensPermDismissed, setLensPermDismissed] = useState(() => stored(LENS_PERM_DISMISSED_KEY, false))
@@ -354,7 +532,9 @@ function App() {
     width: number
   } | null>(null)
   const wake = useWake(access?.paired === true)
-  const offline = isOffline(now, last)
+  const offline = isOffline(now, lastRef.current)
+  const offlineRef = useRef(offline)
+  offlineRef.current = offline
   const initialBoot = useRef(false)
   const scroll = useRef<HTMLDivElement>(null)
 
@@ -528,6 +708,47 @@ function App() {
     }
   }, [moveGesture, endGesture])
 
+  const acceptSnapshot = useCallback((nextSnap: Snapshot) => {
+    const ts = Date.now()
+    lastRef.current = ts
+    coarseNowRef.current = ts
+    setNow(ts)
+    if (nextSnap.telemetry) telemetryStore.set(nextSnap.telemetry)
+    setSnapshot(nextSnap)
+    if (Array.isArray(nextSnap.workItems)) {
+      setWorkItemsBundle({
+        revision: nextSnap.workItemsRevision ?? '',
+        workItems: nextSnap.workItems,
+        orchestrationGoals: nextSnap.orchestrationGoals ?? []
+      })
+    }
+  }, [])
+
+  const syncTimeState = useCallback((ts: number, force = false) => {
+    if (selectionRef.current && !returnPaused.current && ts - activity.current >= P1_IDLE_RELEASE_MS) {
+      setSelection(undefined)
+    }
+    const nextOffline = isOffline(ts, lastRef.current)
+    const snap = snapshotRef.current
+    const nextAmbient = Boolean((snap?.idle || new Date(ts).getHours() < 6) && ts - activity.current > 45_000 && !(snap?.items.length ?? 0))
+    const nextShiftStep = Math.floor(Math.max(0, ts - mountedAt.current) / PIXEL_SHIFT_INTERVAL_MS)
+    const needsCoarse = ts - coarseNowRef.current >= 15_000
+    if (
+      force
+      || nextOffline
+      || nextOffline !== lastOfflineRef.current
+      || nextAmbient !== lastAmbientRef.current
+      || nextShiftStep !== lastShiftStepRef.current
+      || needsCoarse
+    ) {
+      lastOfflineRef.current = nextOffline
+      lastAmbientRef.current = nextAmbient
+      lastShiftStepRef.current = nextShiftStep
+      coarseNowRef.current = ts
+      setNow(ts)
+    }
+  }, [])
+
   useEffect(() => {
     let alive = true
     async function boot() {
@@ -539,15 +760,21 @@ function App() {
     }
     void boot()
     const timer = setInterval(() => {
-      setNow(Date.now()); void boot()
+      void boot()
+      syncTimeState(Date.now())
     }, 1000)
     const change = () => setFull(Boolean(document.fullscreenElement))
     document.addEventListener('fullscreenchange', change)
     return () => {
-      alive = false; clearInterval(timer); clearTimeout(toastTimer.current); clearTimeout(reboundTimer.current)
+      alive = false
+      clearInterval(timer)
+      clearTimeout(toastTimer.current)
+      clearTimeout(reboundTimer.current)
+      clearTimeout(pulseTimer.current)
+      clearTimeout(ritualTimer.current)
       document.removeEventListener('fullscreenchange', change)
     }
-  }, [])
+  }, [syncTimeState])
 
   useEffect(() => {
     if (!access?.paired) {
@@ -555,7 +782,12 @@ function App() {
       return
     }
     const stream = new EventSource('/api/events')
-    const touch = () => { setLast(Date.now()); setNow(Date.now()) }
+    const touchLight = () => {
+      const ts = Date.now()
+      const wasOffline = isOffline(ts, lastRef.current) || offlineRef.current
+      lastRef.current = ts
+      syncTimeState(ts, wasOffline)
+    }
     let stopped = false
     async function synchronize() {
       try {
@@ -565,15 +797,25 @@ function App() {
         setAccess(result)
       } catch { /* Connection retry is handled by EventSource. */ }
     }
-    stream.addEventListener('snapshot', event => { touch(); setSnapshot(JSON.parse(event.data)) })
-    stream.addEventListener('heartbeat', touch)
+    stream.addEventListener('snapshot', event => { acceptSnapshot(JSON.parse(event.data)) })
+    stream.addEventListener('telemetry', event => {
+      touchLight()
+      telemetryStore.set(JSON.parse(event.data))
+    })
+    stream.addEventListener('heartbeat', touchLight)
     stream.addEventListener('revoked', () => {
-      stream.close(); setSnapshot(undefined); setSelection(undefined); initialBoot.current = false; setAccess(undefined)
+      stream.close()
+      telemetryStore.set(undefined)
+      setSnapshot(undefined)
+      setWorkItemsBundle({ revision: '', workItems: [], orchestrationGoals: [] })
+      setSelection(undefined)
+      initialBoot.current = false
+      setAccess(undefined)
     })
     stream.onopen = () => { void synchronize() }
     stream.onerror = () => { void synchronize() }
     return () => { stopped = true; stream.close() }
-  }, [access?.paired])
+  }, [access?.paired, acceptSnapshot, syncTimeState])
 
   useEffect(() => {
     if (!snapshot) { previous.current = undefined; return }
@@ -591,10 +833,19 @@ function App() {
       const needs = [...items].some(key => !old.items.has(key))
       const newFaults = [...faults].filter(key => !old.faults.has(key))
       const ts = tsNow
-      if (needs || newFaults.length) setPulse({ needs, faults: newFaults, at: ts })
-      if (old.count === 0 && snapshot.items.length > 0) setRitual({ kind: 'arrive', at: ts })
-      else if (old.count > 0 && snapshot.items.length === 0 && snapshot.sources.items.at && !snapshot.sources.items.failed) {
+      if (needs || newFaults.length) {
+        setPulse({ needs, faults: newFaults, at: ts })
+        clearTimeout(pulseTimer.current)
+        pulseTimer.current = setTimeout(() => setPulse(undefined), 2600)
+      }
+      if (old.count === 0 && snapshot.items.length > 0) {
+        setRitual({ kind: 'arrive', at: ts })
+        clearTimeout(ritualTimer.current)
+        ritualTimer.current = setTimeout(() => setRitual(undefined), 2400)
+      } else if (old.count > 0 && snapshot.items.length === 0 && snapshot.sources.items.at && !snapshot.sources.items.failed) {
         setRitual({ kind: 'clear', at: ts })
+        clearTimeout(ritualTimer.current)
+        ritualTimer.current = setTimeout(() => setRitual(undefined), 2100)
       }
     }
     previous.current = { items, faults, count: snapshot.items.length }
@@ -608,10 +859,6 @@ function App() {
       })
     }
   }, [snapshot])
-
-  useEffect(() => {
-    if (selection && !returnPaused.current && now - activity.current >= P1_IDLE_RELEASE_MS) setSelection(undefined)
-  }, [now, selection])
 
   const liveLens = snapshot?.contextLens
   const rail = resolveRightRailArbitration({
@@ -628,12 +875,12 @@ function App() {
     : JSON.stringify(selected)
   useEffect(() => { scroll.current?.scrollTo(0, 0) }, [inspectorKey])
 
-  function flash(message: string) {
+  const flash = useCallback((message: string) => {
     setToast(message)
     clearTimeout(toastTimer.current)
     toastTimer.current = setTimeout(() => setToast(''), 4200)
-  }
-  function pick(next: Selection, sessions?: Session[]) {
+  }, [])
+  const pick = useCallback((next: Selection, sessions?: Session[]) => {
     const ts = Date.now()
     activity.current = ts
     setSelection(next)
@@ -652,69 +899,187 @@ function App() {
         }
       }
     }
-  }
-  function togglePick(next: Selection, sessions?: Session[]) {
-    const resolved = toggleRightRailSelection(selection, next)
+  }, [])
+  const togglePick = useCallback((next: Selection, sessions?: Session[]) => {
+    const resolved = toggleRightRailSelection(selectionRef.current, next)
     if (resolved === undefined) {
       activity.current = Date.now()
       setSelection(undefined)
       return
     }
     pick(resolved, sessions)
-  }
-  async function focus(target?: string) {
-    if (!target || offline || privacy) return
-    try { flash((await api('focus', access?.csrf, { target })).message) }
+  }, [pick])
+  const focus = useCallback(async (target?: string) => {
+    if (!target || offlineRef.current || privacyRef.current) return
+    try { flash((await api('focus', accessRef.current?.csrf, { target })).message) }
     catch (error) { flash(error instanceof ApiError ? error.message : 'Mac 切换回执未知，请查看 Mac') }
-  }
-  async function openLink(url?: string) {
-    if (!url || offline || privacy) return
-    try { flash((await api('open-link', access?.csrf, { url })).message) }
+  }, [flash])
+  const openLink = useCallback(async (url?: string) => {
+    if (!url || offlineRef.current || privacyRef.current) return
+    try { flash((await api('open-link', accessRef.current?.csrf, { url })).message) }
     catch (error) { flash(error instanceof ApiError ? error.message : 'Mac 打开链接回执未知，请查看 Mac') }
-  }
-  async function refreshWorkItems() {
-    if (offline || workRefreshing) return
+  }, [flash])
+  const workRefreshingRef = useRef(workRefreshing)
+  workRefreshingRef.current = workRefreshing
+  const refreshWorkItems = useCallback(async () => {
+    if (offlineRef.current || workRefreshingRef.current) return
     activity.current = Date.now()
     setWorkRefreshing(true)
     try {
-      await api('items/refresh', access?.csrf, {})
+      await api('items/refresh', accessRef.current?.csrf, {})
       flash('工作事项已刷新')
     } catch (error) {
       flash(error instanceof ApiError ? error.message : '事项刷新失败，请稍后重试')
     } finally {
       setWorkRefreshing(false)
     }
-  }
-  async function togglePin(entry: WorkItemRecord) {
-    if (offline) return
+  }, [flash])
+  const togglePin = useCallback(async (entry: WorkItemRecord) => {
+    if (offlineRef.current) return
     activity.current = Date.now()
     const nextPinned = !entry.pinned
     try {
-      await api(`items/${encodeURIComponent(entry.uid)}/pin`, access?.csrf, { pinned: nextPinned })
+      await api(`items/${encodeURIComponent(entry.uid)}/pin`, accessRef.current?.csrf, { pinned: nextPinned })
       flash(nextPinned ? `已置顶事项 #${entry.number}` : `已取消置顶 #${entry.number}`)
     } catch (error) {
       flash(error instanceof ApiError ? error.message : '置顶更新失败')
     }
-  }
+  }, [flash])
+
+  const selectedSignalForFetch = selected.type === 'signal'
+    ? snapshot?.signals?.items.find(s => s.id === selected.id)
+    : undefined
+  const needsColdWorkItems = stageView === 'items'
+    || selected.type === 'workItem'
+    || Boolean(selectedSignalForFetch && selectedSignalForFetch.itemNumber !== undefined)
+    || Boolean(selected.type === 'lens' && rail.activeLens?.matches.some(m => m.kind === 'item'))
+  const serverWorkItemsRev = snapshot?.workItemsRevision ?? ''
+  useEffect(() => {
+    if (!access?.paired || !needsColdWorkItems || !serverWorkItemsRev) return
+    if (snapshot?.workItems !== undefined) return
+    if (workItemsBundle.revision === serverWorkItemsRev) return
+    const controller = new AbortController()
+    api<WorkItemsPayload>('work-items', undefined, undefined, controller.signal)
+      .then(data => {
+        if (controller.signal.aborted) return
+        setWorkItemsBundle({
+          revision: data.workItemsRevision,
+          workItems: data.workItems,
+          orchestrationGoals: data.orchestrationGoals
+        })
+      })
+      .catch(() => { /* Retry on next revision or view interaction. */ })
+    return () => controller.abort()
+  }, [access?.paired, needsColdWorkItems, serverWorkItemsRev, snapshot?.workItems, workItemsBundle.revision])
+
+  const onSelectSignalCard = useCallback((id: string) => togglePick({ type: 'signal', id }), [togglePick])
+  const onSelectWorkItemCard = useCallback((num: number) => togglePick({ type: 'workItem', number: num }), [togglePick])
+  const onEnterWorkScope = useCallback((scope: WorkBoardScope) => {
+    activity.current = Date.now()
+    setWorkScope(scope)
+    setWorkLevel('list')
+  }, [])
+  const onBackToWorkOverview = useCallback(() => {
+    activity.current = Date.now()
+    setWorkQuery('')
+    setWorkLevel('overview')
+  }, [])
+  const onToggleWorkPin = useCallback((entry: WorkItemRecord) => { void togglePin(entry) }, [togglePin])
+  const onRefreshWork = useCallback(() => { void refreshWorkItems() }, [refreshWorkItems])
+  const onClearWorkQuery = useCallback(() => setWorkQuery(''), [])
+  const onPickAuto = useCallback(() => pick({ type: 'auto' }), [pick])
+  const onPickTelemetry = useCallback(() => pick({ type: 'telemetry' }), [pick])
+  const onPickQuota = useCallback(() => pick({ type: 'quota' }), [pick])
+  const onPickBotFromChild = useCallback((b: Bot) => pick({ type: 'bot', id: b.id }, b.sessions), [pick])
+  const onPickSignalFromChild = useCallback((id: string) => pick({ type: 'signal', id }), [pick])
+  const onReleaseP1 = useCallback(() => {
+    activity.current = Date.now()
+    setSelection(undefined)
+  }, [])
+  const onOpenLensFromSlot = useCallback(() => {
+    if ((snapshotRef.current?.items.length ?? 0) > 0) {
+      pick({ type: 'lens' })
+    } else {
+      activity.current = Date.now()
+      setSelection(undefined)
+    }
+  }, [pick])
+  const activeLensRef = useRef(rail.activeLens)
+  activeLensRef.current = rail.activeLens
+  const toggleLensPin = useCallback(() => {
+    activity.current = Date.now()
+    setPinnedLens(prev => prev ? null : (activeLensRef.current ?? null))
+  }, [])
+  const pauseLens = useCallback(() => {
+    activity.current = Date.now()
+    setLensPaused(true)
+    store(LENS_PAUSED_KEY, true)
+    setPinnedLens(null)
+    if (selectionRef.current?.type === 'lens') setSelection(undefined)
+  }, [])
+  const resumeLens = useCallback(() => {
+    activity.current = Date.now()
+    setLensPaused(false)
+    store(LENS_PAUSED_KEY, false)
+  }, [])
+  const dismissLensPerm = useCallback(() => {
+    activity.current = Date.now()
+    setLensPermDismissed(true)
+    store(LENS_PERM_DISMISSED_KEY, true)
+  }, [])
+  const openLensSession = useCallback((card: ContextMatchCard) => {
+    activity.current = Date.now()
+    if (card.focus) {
+      void focus(card.focus)
+      return
+    }
+    if (card.botId) {
+      const targetBot = (snapshotRef.current?.bots ?? []).find(b => b.id === card.botId)
+      if (targetBot) pick({ type: 'bot', id: targetBot.id }, targetBot.sessions)
+    }
+  }, [focus, pick])
+  const workItemsRef = useRef<WorkItemRecord[]>([])
+  const onOpenLinkedItem = useCallback((num: number) => {
+    const snapItems = snapshotRef.current?.items ?? []
+    const hasWork = workItemsRef.current.some(w => w.number === num)
+    const hasPending = snapItems.some(i => i.number === num)
+    pick(hasWork || !hasPending ? { type: 'workItem', number: num } : { type: 'item', number: num })
+  }, [pick])
+
+  const botsForCount = snapshot?.bots ?? []
+  const itemsForCount = snapshot?.items ?? []
+  const runningCountForAccent = useMemo(() => {
+    let count = 0
+    for (const b of botsForCount) {
+      if (botLight(b, itemsForCount, ackedErrors, now) === 'running') count++
+    }
+    return count
+  }, [botsForCount, itemsForCount, ackedErrors, now])
+  const telemetryAccent = useTelemetryAccent(selected.type === 'telemetry', runningCountForAccent)
+
+  const workItems = snapshot?.workItems ?? workItemsBundle.workItems
+  workItemsRef.current = workItems
+  const orchestrationGoals = snapshot?.orchestrationGoals ?? workItemsBundle.orchestrationGoals
+  const effectiveWorkLevel: 'overview' | 'list' = workQuery.trim() ? 'list' : workLevel
+  const effectiveWorkScope: WorkBoardScope = workQuery.trim() && workLevel === 'overview' ? 'all_open' : workScope
+  const filteredWorkItems = useMemo(
+    () => stageView === 'items' && !briefingOpen && effectiveWorkLevel === 'list'
+      ? filterWorkItems(workItems, { tag: effectiveWorkScope, query: workQuery })
+      : [],
+    [stageView, briefingOpen, effectiveWorkLevel, workItems, effectiveWorkScope, workQuery]
+  )
 
   if (!access) return <main className="pair"><h1>ORCA DECK</h1><p>{offline ? '连接中断 · 正在自动重连' : '正在连接 Mac'}</p></main>
-  if (!access.paired) return <Pair access={access} onPair={result => { setLast(Date.now()); setAccess(result) }} />
+  if (!access.paired) return <Pair access={access} onPair={result => { lastRef.current = Date.now(); setNow(Date.now()); setAccess(result) }} />
 
   const items = snapshot?.items ?? []
-  const workItems = snapshot?.workItems ?? []
   const workItemsSummary = snapshot?.workItemsSummary ?? summarizeWorkItems(workItems)
   const workItemsMeta = snapshot?.workItemsMeta ?? { syncedAt: null, refreshing: false, errors: [], partial: false }
-  const orchestrationGoals = snapshot?.orchestrationGoals ?? []
   const signals = snapshot?.signals ?? emptySignalsSnapshot()
   const sigBadge = signalTabBadge(signals)
   const sigNavSummary = formatSignalsNavSummary(signals)
   const workNeedsAttention = (workItemsSummary.byTag.needs_confirm ?? 0) + (workItemsSummary.byTag.needs_decision ?? 0) > 0
   const workSynced = Boolean(workItemsMeta.syncedAt || workItems.length > 0)
-  const effectiveWorkLevel: 'overview' | 'list' = workQuery.trim() ? 'list' : workLevel
-  const effectiveWorkScope: WorkBoardScope = workQuery.trim() && workLevel === 'overview' ? 'all_open' : workScope
-  const filteredWorkItems = stageView === 'items' && !briefingOpen && effectiveWorkLevel === 'list'
-    ? filterWorkItems(workItems, { tag: effectiveWorkScope, query: workQuery })
-    : []
   const workScopeLabel = effectiveWorkScope === 'all_open' ? '全部未结' : workItemTagMeta[effectiveWorkScope].label
   const briefingWindow = beijingPeriodRange(briefingPeriod, now, briefingDate)
   const bots = snapshot?.bots ?? []
@@ -777,12 +1142,9 @@ function App() {
   const allQuotas = snapshot?.quota ?? []
   const visibleQuotas = allQuotas.slice(0, 2)
   const quotaBadgeLevel = worstQuotaLevel(visibleQuotas)
-  const autoProg = automationProgress(now, next?.next ?? null)
   const autoSynced = Boolean(snapshot?.sources.automations.at)
   const autoTotal = snapshot?.automations.length ?? 0
   const showFullscreen = document.fullscreenEnabled && !matchMedia('(display-mode: standalone)').matches
-  const telemetry = snapshot?.telemetry ?? emptyTelemetry(now, runningCount > 0 ? 'waiting' : 'idle')
-  const speed = speedDisplay(telemetry)
 
   const inspectorAccent = selected.type === 'bot' ? 'accent-sky'
     : selected.type === 'item' ? 'accent-needs'
@@ -790,7 +1152,7 @@ function App() {
     : selected.type === 'workItem' ? (workItem?.tags.includes('blocked') ? 'accent-low' : workItem?.status === 'needs-you' ? 'accent-needs' : 'accent-sky')
     : selected.type === 'signal' ? (signal?.effectiveStatus === 'error' ? 'accent-low' : signal?.effectiveStatus === 'warn' || signal?.effectiveStatus === 'stale' ? 'accent-needs' : 'accent-sky')
     : selected.type === 'faults' ? (faultSummary.total > 0 ? 'accent-low' : '')
-    : selected.type === 'telemetry' ? (speed.animated ? `accent-speed-${speed.tier}` : 'accent-sky')
+    : selected.type === 'telemetry' ? telemetryAccent
     : selected.type === 'quota' && (quotaBadgeLevel === 'low' || quotaBadgeLevel === 'warn') ? `accent-${quotaBadgeLevel}`
     : ''
   const inspectorEyebrow =
@@ -822,38 +1184,6 @@ function App() {
           needs: 'Mac · 值守'
         }[selected.type])
     )
-  const toggleLensPin = () => {
-    activity.current = Date.now()
-    setPinnedLens(prev => prev ? null : (rail.activeLens ?? null))
-  }
-  const pauseLens = () => {
-    activity.current = Date.now()
-    setLensPaused(true)
-    store(LENS_PAUSED_KEY, true)
-    setPinnedLens(null)
-    if (selection?.type === 'lens') setSelection(undefined)
-  }
-  const resumeLens = () => {
-    activity.current = Date.now()
-    setLensPaused(false)
-    store(LENS_PAUSED_KEY, false)
-  }
-  const dismissLensPerm = () => {
-    activity.current = Date.now()
-    setLensPermDismissed(true)
-    store(LENS_PERM_DISMISSED_KEY, true)
-  }
-  const openLensSession = (card: ContextMatchCard) => {
-    activity.current = Date.now()
-    if (card.focus) {
-      void focus(card.focus)
-      return
-    }
-    if (card.botId) {
-      const targetBot = bots.find(b => b.id === card.botId)
-      if (targetBot) pick({ type: 'bot', id: targetBot.id }, targetBot.sessions)
-    }
-  }
   const signalMacLink = selected.type === 'signal' ? signal?.deepLink : undefined
   const macJumpEnabled = Boolean(!privacy && !offline && (signalMacLink || focusTarget))
   const handleMacJump = () => {
@@ -881,11 +1211,8 @@ function App() {
         aria-selected={active === 'items'}
         onClick={() => { activity.current = Date.now(); setStageView('items') }}
       >
-        {workNeedsAttention && <i className="led needs wall-tab-dot" aria-hidden="true" />}
+        {workNeedsAttention && <i className="led needs wall-tab-dot" data-items-tab-dot="needs" aria-hidden="true" />}
         <span>事项</span>
-        <span className="wall-tab-badge">
-          {workSynced ? workItemsSummary.openCount : '—'}
-        </span>
       </button>
       <button
         type="button"
@@ -895,17 +1222,9 @@ function App() {
         aria-selected={active === 'signals'}
         onClick={() => { activity.current = Date.now(); setStageView('signals') }}
       >
-        {sigBadge.tone === 'error' && <i className="led error wall-tab-dot" aria-hidden="true" />}
-        {sigBadge.tone === 'warn' && <i className="led needs wall-tab-dot" aria-hidden="true" />}
+        {sigBadge.tone === 'error' && <i className="led error wall-tab-dot" data-signals-tab-dot="error" aria-hidden="true" />}
+        {sigBadge.tone === 'warn' && <i className="led needs wall-tab-dot" data-signals-tab-dot="warn" aria-hidden="true" />}
         <span>态势</span>
-        {sigBadge.tone !== 'silent' && (
-          <span
-            className={`wall-tab-badge signal-${sigBadge.tone}`}
-            data-signals-tab-badge={sigBadge.tone}
-          >
-            {sigBadge.count}
-          </span>
-        )}
       </button>
     </div>
   )
@@ -940,33 +1259,17 @@ function App() {
     onPointerDown={() => { activity.current = Date.now() }} onKeyDown={() => { activity.current = Date.now() }}
     onInput={() => { activity.current = Date.now() }}
     data-pixel-shift={`${x},${y}`}
-    style={{ transform: `translate3d(${x}px, ${y}px, 0)` }}>
-    {offline && <div className="offline-banner" role="alert">离线 {Math.floor((now - last) / 1000)}s · 正在自动重连</div>}
+    style={x || y ? { transform: `translate(${x}px, ${y}px)` } : undefined}>
+    {offline && <div className="offline-banner" role="alert">离线 {Math.floor((now - lastRef.current) / 1000)}s · 正在自动重连</div>}
 
     {/* Module 1: Top Status Bar */}
     <header className="top">
       <div className="top-main">
         <div className="identity">
           <span className="brand"><i className={`led ${partial || fresh === null ? 'needs' : 'ok'}`} />ORCA DECK</span>
-          <small className="sync-meta">{partial ? '部分未更新' : fresh === null ? '等待首轮采集' : `已同步 · ${age(now, fresh)}`}</small>
+          <SyncMeta partial={Boolean(partial)} fresh={fresh} />
         </div>
-        <button
-          className={`speed-capsule ${speed.tier} ${speed.animated ? 'animated' : ''} ${speed.active ? 'active' : 'dormant'}`}
-          aria-pressed={selected.type === 'telemetry'}
-          aria-label={`全军团实时吞吐 ${speed.text} tok/s`}
-          data-speed-phase={telemetry.phase}
-          data-speed-tier={speed.tier}
-          onClick={() => pick({ type: 'telemetry' })}
-        >
-          <span className="speed-aurora-b" aria-hidden="true" />
-          <span className="speed-orb" aria-hidden="true">
-            <i className="orb-core" />
-            <i className="orb-swirl" />
-            <i className="orb-flare" />
-          </span>
-          <b className="speed-val">{speed.text}</b>
-          <span className="speed-unit">tok/s<i className="speed-chev" aria-hidden="true">›</i></span>
-        </button>
+        <SpeedCapsule runningCount={runningCount} selected={selected.type === 'telemetry'} onPick={onPickTelemetry} />
         <div className={`kpi-capsule ${clearSettle ? 'clear-settle' : ''}`}>
           <button
             className={`kpi kpi-needs ${items.length > 0 ? 'needs active' : needsKind === 'clear' ? 'ok dormant' : 'unverified dormant'}`}
@@ -1066,10 +1369,7 @@ function App() {
           </>}
         </div>
 
-        <div className="clock">
-          <b>{shortTime(now)}</b>
-          <small className="wake-meta" data-wake={wake}><LockIcon /><span>常亮{wake}</span></small>
-        </div>
+        <TopClock wake={wake} />
       </div>
     </header>
 
@@ -1458,7 +1758,7 @@ function App() {
             signals={signals}
             now={now}
             selectedId={selected.type === 'signal' ? selected.id : null}
-            onSelectSignal={id => togglePick({ type: 'signal', id })}
+            onSelectSignal={onSelectSignalCard}
           />
         ) : (
           <WorkItemsStage
@@ -1476,51 +1776,23 @@ function App() {
             briefingDate={briefingDate}
             selectedNumber={selected.type === 'workItem' ? selected.number : selected.type === 'item' ? selected.number : null}
             offline={offline}
-            onEnterScope={scope => {
-              activity.current = Date.now()
-              setWorkScope(scope)
-              setWorkLevel('list')
-            }}
-            onBackToOverview={() => {
-              activity.current = Date.now()
-              setWorkQuery('')
-              setWorkLevel('overview')
-            }}
-            onSelectItem={num => togglePick({ type: 'workItem', number: num })}
-            onTogglePin={entry => void togglePin(entry)}
-            onRefresh={() => void refreshWorkItems()}
-            onClearQuery={() => setWorkQuery('')}
+            onEnterScope={onEnterWorkScope}
+            onBackToOverview={onBackToWorkOverview}
+            onSelectItem={onSelectWorkItemCard}
+            onTogglePin={onToggleWorkPin}
+            onRefresh={onRefreshWork}
+            onClearQuery={onClearWorkQuery}
           />
         )}
 
         {/* Module 4: Bottom Automation Ticker */}
-        <button
-          className={`auto-bar ${autoProg ? 'scheduled' : 'empty'} ${autoProg?.imminent ? 'imminent' : ''}`}
-          aria-pressed={selected.type === 'auto'}
-          onClick={() => pick({ type: 'auto' })}
-        >
-          <span className="eyebrow auto-eyebrow">AUTO</span>
-          {next && next.next !== null ? (
-            <>
-              <span className="auto-schedule">
-                {shortTime(next.next)} · {autoProg?.due ? '计划时间到' : `还剩 ${countdown(now, next.next)}`}
-              </span>
-              <span className="auto-name one-line sensitive">{next.name}</span>
-            </>
-          ) : (
-            <span className="auto-empty-text one-line">
-              {!autoSynced ? '等待同步' : autoTotal === 0 ? '暂无已启用任务' : '暂无下次时间'}
-            </span>
-          )}
-          <span className="auto-total">
-            {autoSynced ? (autoTotal === 0 ? '0 项 ›' : `全部 ${autoTotal} 项 ›`) : '— 项 ›'}
-          </span>
-          {autoProg && (
-            <span className={`auto-progress ${autoProg.imminent ? 'imminent' : ''}`} aria-hidden="true">
-              <i style={{ width: `${Math.round(autoProg.ratio * 100)}%` }} />
-            </span>
-          )}
-        </button>
+        <AutoBar
+          next={next}
+          autoSynced={autoSynced}
+          autoTotal={autoTotal}
+          selected={selected.type === 'auto'}
+          onPick={onPickAuto}
+        />
       </section>
 
       {/* Module 5: Right Real-Time Inspector Panel */}
@@ -1553,18 +1825,8 @@ function App() {
             priority={rail.priority}
             cueLens={rail.cueLens}
             hasPendingItems={items.length > 0}
-            onOpenLens={() => {
-              if (items.length > 0) {
-                pick({ type: 'lens' })
-              } else {
-                activity.current = Date.now()
-                setSelection(undefined)
-              }
-            }}
-            onReleaseP1={() => {
-              activity.current = Date.now()
-              setSelection(undefined)
-            }}
+            onOpenLens={onOpenLensFromSlot}
+            onReleaseP1={onReleaseP1}
           />
         )}
 
@@ -1587,7 +1849,7 @@ function App() {
             privacy={privacy}
             focusTarget={focusTarget}
             onFocusMac={() => void focus(focusTarget)}
-            accept={setSnapshot}
+            accept={acceptSnapshot}
             flash={flash}
             pauseReturn={pauseReturn}
             scrollRef={scroll}
@@ -1602,8 +1864,8 @@ function App() {
             privacy={privacy}
             focusTarget={focusTarget}
             onFocusMac={() => void focus(focusTarget)}
-            onTogglePin={entry => void togglePin(entry)}
-            accept={setSnapshot}
+            onTogglePin={onToggleWorkPin}
+            accept={acceptSnapshot}
             flash={flash}
             pauseReturn={pauseReturn}
             scrollRef={scroll}
@@ -1621,12 +1883,9 @@ function App() {
                   privacy={privacy}
                   onTogglePin={toggleLensPin}
                   onPause={pauseLens}
-                  onReturn={() => {
-                    activity.current = Date.now()
-                    setSelection(undefined)
-                  }}
-                  onOpenItem={num => pick(workItems.some(w => w.number === num) ? { type: 'workItem', number: num } : { type: 'item', number: num })}
-                  onOpenSignal={id => pick({ type: 'signal', id })}
+                  onReturn={onReleaseP1}
+                  onOpenItem={onOpenLinkedItem}
+                  onOpenSignal={onPickSignalFromChild}
                   onOpenSession={openLensSession}
                 />
               ) : sessions ? (
@@ -1638,19 +1897,19 @@ function App() {
                   offline={offline}
                   privacy={privacy}
                   hasLinkedItem={Boolean(linkedSignalItem)}
-                  onOpenItem={num => pick(workItems.some(w => w.number === num) ? { type: 'workItem', number: num } : { type: 'item', number: num })}
+                  onOpenItem={onOpenLinkedItem}
                   onOpenLink={openLink}
                 />
               ) : selected.type === 'faults' ? (
                 <FaultsInspector
                   summary={faultSummary}
                   now={now}
-                  onPickBot={b => pick({ type: 'bot', id: b.id }, b.sessions)}
-                  onPickSignal={id => pick({ type: 'signal', id })}
+                  onPickBot={onPickBotFromChild}
+                  onPickSignal={onPickSignalFromChild}
                 />
               ) : selected.type === 'telemetry' ? (
                 <TelemetryView
-                  telemetry={telemetry}
+                  runningCount={runningCount}
                   now={now}
                   systemReduced={systemReducedMotion}
                   motionPref={motionPref}
@@ -1668,8 +1927,8 @@ function App() {
                   deliveries={snapshot?.deliveries ?? []}
                   needsKind={needsKind}
                   now={now}
-                  onPickBot={b => pick({ type: 'bot', id: b.id }, b.sessions)}
-                  onPickQuota={() => pick({ type: 'quota' })}
+                  onPickBot={onPickBotFromChild}
+                  onPickQuota={onPickQuota}
                   systemReduced={systemReducedMotion}
                   motionPref={motionPref}
                   onToggleMotion={toggleMotionPref}
@@ -1702,7 +1961,7 @@ function App() {
   </main>
 }
 
-function StandbyConsole({
+const StandbyConsole = React.memo(function StandbyConsole({
   bots, botLights, quotas, deliveries, needsKind, now, onPickBot, onPickQuota,
   systemReduced, motionPref, onToggleMotion,
   lensPaused, lensPermissionMissing, lensPermDismissed, onResumeLens, onDismissLensPerm
@@ -1869,9 +2128,9 @@ function StandbyConsole({
 
     <MotionPrefBar systemReduced={systemReduced} motionPref={motionPref} onToggle={onToggleMotion} />
   </div>
-}
+})
 
-function SessionList({ sessions, now, onFocus, errorAcked }: {
+const SessionList = React.memo(function SessionList({ sessions, now, onFocus, errorAcked }: {
   sessions: Session[]; now: number; onFocus: (target?: string) => Promise<void>; errorAcked?: boolean;
 }) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
@@ -1914,14 +2173,16 @@ function SessionList({ sessions, now, onFocus, errorAcked }: {
       </div>
     })}
   </div>
-}
+})
 
-function TelemetryView({
-  telemetry, now, systemReduced, motionPref, onToggleMotion
+const TelemetryView = React.memo(function TelemetryView({
+  runningCount, now, systemReduced, motionPref, onToggleMotion
 }: {
-  telemetry: Telemetry; now: number;
+  runningCount: number; now: number;
   systemReduced: boolean; motionPref: MotionPref; onToggleMotion: () => void;
 }) {
+  const live = useSyncExternalStore(telemetryStore.subscribe, telemetryStore.get)
+  const telemetry = live ?? emptyTelemetry(now, runningCount > 0 ? 'waiting' : 'idle')
   const speed = speedDisplay(telemetry)
   const phaseLabel =
     telemetry.phase === 'active' ? '实时输出' :
@@ -2056,9 +2317,9 @@ function TelemetryView({
 
     <MotionPrefBar systemReduced={systemReduced} motionPref={motionPref} onToggle={onToggleMotion} />
   </div>
-}
+})
 
-function QuotaView({ quotas, now }: { quotas: Quota[]; now: number }) {
+const QuotaView = React.memo(function QuotaView({ quotas, now }: { quotas: Quota[]; now: number }) {
   if (!quotas.length) return <p className="muted empty-hint">暂无可用额度通道</p>
   return <div className="quota-stack">
     {quotas.map(q => {
@@ -2118,9 +2379,9 @@ function QuotaView({ quotas, now }: { quotas: Quota[]; now: number }) {
       </section>
     })}
   </div>
-}
+})
 
-function AutomationList({ automations, synced, now }: { automations: Snapshot['automations']; synced: boolean; now: number }) {
+const AutomationList = React.memo(function AutomationList({ automations, synced, now }: { automations: Snapshot['automations']; synced: boolean; now: number }) {
   if (!synced) return <p className="muted empty-hint">正在同步自动化清单</p>
   if (!automations.length) return <p className="muted empty-hint">暂无已启用自动化</p>
   return <div className="list-surface">
@@ -2143,7 +2404,7 @@ function AutomationList({ automations, synced, now }: { automations: Snapshot['a
       </div>
     })}
   </div>
-}
+})
 
 function BotAvatarView({ bot, light }: { bot: Bot; light: Light }) {
   const [failedUrl, setFailedUrl] = useState('')

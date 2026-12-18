@@ -36,7 +36,7 @@ export function receipt(run: Run): Pick<Delivery, 'state' | 'requestId' | 'messa
 
 export class Deck {
   private cli: Orca
-  private notify: () => void
+  private notify: (kind?: 'full' | 'telemetry') => void
   private storage: string
   private pinnedStorage: string
   private avatars: AvatarStore
@@ -89,7 +89,7 @@ export class Deck {
   constructor(
     cli: Orca,
     dir: string,
-    notify: () => void,
+    notify: (kind?: 'full' | 'telemetry') => void,
     avatars = new AvatarStore(),
     readSidebarOrder: () => ReadonlyMap<string, number> = () => readBotSidebarOrder(),
     telemetry = new TelemetrySampler(),
@@ -175,7 +175,7 @@ export class Deck {
     ])
     if (sig !== this.lastTelemetrySig) {
       this.lastTelemetrySig = sig
-      this.publish()
+      this.notify('telemetry')
     }
   }
 

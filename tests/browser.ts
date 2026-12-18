@@ -1451,8 +1451,11 @@ try {
   await page.setViewportSize({ width: 1536, height: 1024 })
 
   // Deck Signals (Step 1): 3 equal-width tabs (BOT | 事项 | 态势), Empty State, Long-Text Signals, Fault KPI Integration & Mac Open-Link
-  // 1) Verify empty signals state (Calm Tech silent tab badge, onboarding card, 173.0px top alignment, 4 HIG lines)
-  assert.equal(await page.locator('[data-signals-tab-badge]').count(), 0)
+  // 1) Verify empty signals state (Calm Tech silent tab dot, zero numeric badges on tabs, onboarding card, 4 HIG lines)
+  assert.equal(await page.locator('.wall-tab-badge').count(), 0)
+  assert.equal(await page.locator('[data-signals-tab-dot]').count(), 0)
+  assert.equal((await page.locator('[data-stage-tab="items"]').textContent())?.trim(), '事项')
+  assert.equal((await page.locator('[data-stage-tab="signals"]').textContent())?.trim(), '态势')
   const threeTabWidths = await page.locator('.wall-tabs .wall-tab').evaluateAll(els => els.map(el => el.getBoundingClientRect().width))
   assert.equal(threeTabWidths.length, 3)
   assert(Math.max(...threeTabWidths) - Math.min(...threeTabWidths) <= 1.5, `tabs not equal width: ${threeTabWidths}`)
@@ -1537,7 +1540,9 @@ try {
 
   await page.locator('[data-signals-view="grid"]').waitFor()
   assert.equal(await page.locator('.signal-card').count(), 4)
-  assert.equal(await page.locator('[data-signals-tab-badge="error"]').textContent(), '1')
+  assert.equal(await page.locator('.wall-tab-badge').count(), 0)
+  assert.equal(await page.locator('[data-signals-tab-dot="error"]').count(), 1)
+  assert.equal((await page.locator('[data-stage-tab="signals"]').textContent())?.trim(), '态势')
   assert.match((await page.locator('[data-signals-summary="true"]').textContent()) ?? '', /1 项故障.*1 项告警.*1 项超期/)
 
   // Verify Y900 1536×1024 top Y alignment across BOT / 事项 / 态势 (<= 1px, ~173.0px) and 4 HIG vertical lines (0.0px delta)
@@ -1865,7 +1870,7 @@ try {
   await page.locator('[data-p1-release="true"]').click()
   await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
 
-  // WorkItem card toggle-deselect with active Context Lens
+  // WorkItem card toggle-deselect (body + top header bar + briefing row) with active Context Lens
   deck.snapshot.contextLens = sampleLensChrome
   web.broadcast()
   await page.locator('[data-context-lens="active"]').waitFor()
@@ -1877,6 +1882,19 @@ try {
   await page.locator('[data-work-item-number="1701"] .wi-card-body-btn').click()
   await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
   await page.locator('[data-context-lens="active"]').waitFor()
+  // Clicking the top header bar (.wi-card-ident) of a WorkItem card also toggles selection
+  await page.locator('[data-work-item-number="1701"] .wi-card-ident').click()
+  await page.locator('.inspector[data-rail-priority="P1"]').waitFor()
+  await page.locator('[data-work-item-number="1701"] .wi-card-ident').click()
+  await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
+  // Briefing row toggle-deselect
+  await page.locator('[data-briefing-btn="true"]').click()
+  await page.locator('[data-briefing-item="1701"]').waitFor()
+  await page.locator('[data-briefing-item="1701"]').click()
+  await page.locator('.inspector[data-rail-priority="P1"]').waitFor()
+  await page.locator('[data-briefing-item="1701"]').click()
+  await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
+  await page.locator('[data-briefing-close="true"]').click()
   await page.locator('[data-wi-back="true"]').click()
   await page.locator('[data-stage-tab="bots"]').click()
   await page.locator('.bot-grid').waitFor()

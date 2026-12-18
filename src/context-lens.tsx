@@ -33,7 +33,7 @@ export const MATCH_KIND_META: Record<ContextMatchKind, { label: string; tone: st
   knowledge: { label: '知识图谱', tone: 'knowledge' }
 }
 
-export function ContextLensSlot({
+export const ContextLensSlot = React.memo(function ContextLensSlot({
   priority,
   cueLens,
   hasPendingItems,
@@ -84,9 +84,9 @@ export function ContextLensSlot({
       )}
     </div>
   )
-}
+})
 
-export function ContextLensView({
+export const ContextLensView = React.memo(function ContextLensView({
   lens,
   pinned,
   canReturnToNeeds,
@@ -221,9 +221,9 @@ export function ContextLensView({
       </section>
     </div>
   )
-}
+})
 
-export function StandbyLensFooter({
+export const StandbyLensFooter = React.memo(function StandbyLensFooter({
   paused,
   permissionMissing,
   permDismissed,
@@ -273,4 +273,4 @@ export function StandbyLensFooter({
       )}
     </div>
   )
-}
+})

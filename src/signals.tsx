@@ -60,7 +60,7 @@ export function formatSignalsNavSummary(signals: SignalsSnapshot): { text: strin
   }
 }
 
-export function SignalsStage({
+export const SignalsStage = React.memo(function SignalsStage({
   signals,
   now,
   selectedId,
@@ -189,9 +189,9 @@ export function SignalsStage({
       </section>
     </div>
   )
-}
+})
 
-export function SignalInspector({
+export const SignalInspector = React.memo(function SignalInspector({
   signal,
   now,
   offline,
@@ -346,9 +346,9 @@ export function SignalInspector({
       </section>
     </div>
   )
-}
+})
 
-export function FaultsInspector({
+export const FaultsInspector = React.memo(function FaultsInspector({
   summary,
   now,
   onPickBot,
@@ -446,4 +446,4 @@ export function FaultsInspector({
       )}
     </div>
   )
-}
+})

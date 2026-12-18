@@ -124,7 +124,15 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     env,
     onChange: () => deck?.syncSignals()
   })
-  deck = new Deck(options.orca ?? new Orca(), directory, () => web.broadcast(), undefined, undefined, undefined, signals)
+  deck = new Deck(
+    options.orca ?? new Orca(),
+    directory,
+    kind => (kind === 'telemetry' ? web.broadcastTelemetry() : web.broadcast()),
+    undefined,
+    undefined,
+    undefined,
+    signals
+  )
   deck.snapshot.mode = mode
   const contextLens = options.contextLens ?? new ContextLensEngine({
     configDir: directory,

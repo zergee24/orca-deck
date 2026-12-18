@@ -1273,6 +1273,7 @@ small { font-size: 13px; }
 .bot-tile {
   min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
   position: relative; isolation: isolate; padding: var(--card-pad-y) var(--card-pad-x); text-align: left; overflow: hidden; border-radius: var(--r-shell);
+  contain: layout style;
   border: 1.5px solid #1c2432;
   background: linear-gradient(180deg, #0b1019 0%, #070a10 100%);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04);
@@ -1326,7 +1327,6 @@ small { font-size: 13px; }
   background:
     radial-gradient(74% 58% at 50% 8%, rgba(124, 156, 255, .36), rgba(79, 108, 224, .14) 54%, transparent 82%),
     radial-gradient(88% 72% at 50% 56%, rgba(99, 132, 255, .14), transparent 80%);
-  will-change: transform, opacity;
   animation: unread-whisper-glow 6.8s ease-in-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -1342,7 +1342,6 @@ small { font-size: 13px; }
   background:
     linear-gradient(90deg, transparent 0%, rgba(147, 178, 255, .36) 24%, rgba(219, 234, 255, .82) 50%, rgba(147, 178, 255, .36) 76%, transparent 100%) top center / 100% 3px no-repeat,
     radial-gradient(50% 100% at 50% 0%, rgba(124, 156, 255, .34), transparent 82%);
-  will-change: transform, opacity;
   animation: unread-whisper-rim 6.8s ease-in-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -1382,7 +1381,6 @@ small { font-size: 13px; }
   background:
     radial-gradient(58% 64% at 34% 38%, rgba(165, 180, 252, .42), rgba(129, 140, 248, .20) 50%, transparent 80%),
     radial-gradient(62% 58% at 70% 62%, rgba(139, 92, 246, .30), rgba(99, 102, 241, .12) 54%, transparent 82%);
-  will-change: transform, opacity;
   animation: waiting-mist-drift 8s ease-in-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -1607,7 +1605,6 @@ small { font-size: 13px; }
   border-radius: 50%;
   pointer-events: none;
   background: radial-gradient(circle, rgba(167, 252, 240, .92) 0%, rgba(45, 212, 191, .52) 52%, transparent 100%);
-  will-change: transform, opacity;
   animation: running-dot var(--run-dot-dur, 4.2s) ease-in-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -1618,7 +1615,6 @@ small { font-size: 13px; }
   border-radius: 50%;
   pointer-events: none;
   background: radial-gradient(circle, rgba(255, 212, 200, .96) 0%, rgba(255, 74, 56, .62) 52%, transparent 100%);
-  will-change: transform, opacity;
   animation: error-beacon-dot 2.8s ease-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -1629,7 +1625,6 @@ small { font-size: 13px; }
   border-radius: 50%;
   pointer-events: none;
   background: radial-gradient(circle, rgba(254, 243, 199, .92) 0%, rgba(251, 191, 36, .54) 52%, transparent 100%);
-  will-change: transform, opacity;
   animation: needs-beckon-dot 3.6s ease-in-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -1640,7 +1635,6 @@ small { font-size: 13px; }
   border-radius: 50%;
   pointer-events: none;
   background: radial-gradient(circle, rgba(224, 231, 255, .74) 0%, rgba(129, 140, 248, .40) 54%, transparent 100%);
-  will-change: transform, opacity;
   animation: waiting-dot 7.2s ease-in-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -1651,7 +1645,6 @@ small { font-size: 13px; }
   border-radius: 50%;
   pointer-events: none;
   background: radial-gradient(circle, rgba(219, 234, 255, .64) 0%, rgba(124, 156, 255, .34) 54%, transparent 100%);
-  will-change: transform, opacity;
   animation: unread-whisper-dot 6.8s ease-in-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -1711,7 +1704,6 @@ small { font-size: 13px; }
   pointer-events: none;
   border: 1.5px solid rgba(165, 180, 252, .64);
   background: radial-gradient(circle, transparent 58%, rgba(129, 140, 248, .32) 78%, rgba(129, 140, 248, .10) 92%, transparent 100%);
-  will-change: transform, opacity;
   animation: waiting-halo 7.2s ease-in-out infinite;
   animation-delay: var(--phase, 0s);
 }
@@ -2001,6 +1993,7 @@ small { font-size: 13px; }
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
+  contain: layout style paint;
   padding: var(--inspector-pad-y) var(--inspector-pad-x) 20px;
   font-size: 16px;
   line-height: 1.5;
@@ -4225,6 +4218,7 @@ textarea { min-height: 74px; resize: vertical; }
   padding: 13px 15px 12px;
   text-align: left;
   overflow: hidden;
+  contain: layout style;
   border-radius: var(--r-shell);
   border: 1.5px solid #1a2230;
   background: linear-gradient(180deg, #0b1019 0%, #070a10 100%);
@@ -4395,6 +4389,7 @@ textarea { min-height: 74px; resize: vertical; }
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout style paint;
   padding-right: 2px;
 }
 .wi-card-grid {
@@ -4415,6 +4410,9 @@ textarea { min-height: 74px; resize: vertical; }
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05);
   overflow: hidden;
   min-width: 0;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 156px;
   transition: border-color .16s ease, box-shadow .16s ease;
 }
 .wi-item-card.tone-needs { --card-accent: #fbbf24; }
@@ -4437,6 +4435,7 @@ textarea { min-height: 74px; resize: vertical; }
   justify-content: space-between;
   gap: 8px;
   padding: 6px 6px 0 14px;
+  cursor: pointer;
 }
 .wi-card-ident {
   display: flex;
@@ -4682,6 +4681,7 @@ textarea { min-height: 74px; resize: vertical; }
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout style paint;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4730,6 +4730,8 @@ textarea { min-height: 74px; resize: vertical; }
   text-align: left;
   width: 100%;
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 62px;
 }
 .wi-brow:hover, .wi-orch-row:hover:not(:disabled) {
   background: var(--surface-l1-hover);
@@ -4985,6 +4987,7 @@ textarea { min-height: 74px; resize: vertical; }
   flex-direction: column;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout style paint;
   scrollbar-width: thin;
   scrollbar-color: rgba(160, 173, 191, .2) transparent;
 }
@@ -5007,6 +5010,7 @@ textarea { min-height: 74px; resize: vertical; }
   padding: 15px 17px 14px;
   text-align: left;
   overflow: hidden;
+  contain: layout style;
   border-radius: var(--r-shell);
   border: 1.5px solid #1a2230;
   background:

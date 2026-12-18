@@ -354,9 +354,17 @@ export type Snapshot = {
   workItems?: WorkItemRecord[];
   workItemsSummary?: WorkItemsSummary;
   workItemsMeta?: WorkItemsMeta;
+  workItemsRevision?: string;
   orchestrationGoals?: OrchestrationGoal[];
   signals?: SignalsSnapshot;
   contextLens?: ContextLensSnapshot;
+}
+export type WorkItemsPayload = {
+  workItems: WorkItemRecord[];
+  workItemsSummary: WorkItemsSummary;
+  workItemsMeta: WorkItemsMeta;
+  orchestrationGoals: OrchestrationGoal[];
+  workItemsRevision: string;
 }
 export const stateText: Record<Light, string> = {
   needs: '待拍板', error: '故障', unread: '有更新', running: '运行中', waiting: '等待外部', idle: '空闲', unknown: '状态待核'

@@ -582,5 +582,7 @@ test('toggleRightRailSelection deselects repeated clicks on bot, signal, workIte
   assert.equal(toggleRightRailSelection({ type: 'signal', id: 'sig-1' }, { type: 'signal', id: 'sig-1' }), undefined)
   assert.equal(toggleRightRailSelection({ type: 'workItem', number: 1701 }, { type: 'workItem', number: 1701 }), undefined)
   assert.equal(toggleRightRailSelection({ type: 'item', number: 1701 }, { type: 'item', number: 1701 }), undefined)
+  assert.equal(toggleRightRailSelection({ type: 'item', number: 1701 }, { type: 'workItem', number: 1701 }), undefined)
+  assert.equal(toggleRightRailSelection({ type: 'workItem', number: 1701 }, { type: 'item', number: 1701 }), undefined)
   assert.deepEqual(toggleRightRailSelection(undefined, { type: 'signal', id: 'sig-1' }), { type: 'signal', id: 'sig-1' })
 })

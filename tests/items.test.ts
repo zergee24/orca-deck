@@ -531,3 +531,104 @@ test('partial source failure preserves last valid workItems snapshot and reports
     rmSync(dir, { recursive: true })
   }
 })
+
+test('SSE hot/cold split omits heavy workItems from /api/events, serves /api/work-items on demand, and streams lightweight telemetry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'deck-sse-split-'))
+  const cli = new Orca(async (program, args) => {
+    if (!program.endsWith('orca')) return { stdout: '', code: 0, signal: null }
+    if (args[0] === 'worktree') return okRun({ worktrees: [], truncated: false })
+    if (args[0] === 'bot' && args[1] === 'list') return okRun({ bots: [bot], truncated: false })
+    if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'list') {
+      if (args.includes('--all')) {
+        const many = Array.from({ length: 200 }, (_, i) => ({
+          uid: `wi-${i + 1}`,
+          number: 5000 + i,
+          owner: { botId: bot.id, name: bot.name },
+          title: `历史工作事项 #${5000 + i}`,
+          description: '长正文内容'.repeat(40),
+          status: i < 5 ? 'in_progress' : 'done',
+          version: 1,
+          lastEventId: `e${i}`,
+          createdAt: '2026-06-15T01:00:00Z',
+          updatedAt: '2026-06-16T02:00:00Z'
+        }))
+        return okRun({ botId: bot.id, items: many, truncated: false })
+      }
+      return okRun({ botId: bot.id, items: [], counts: { needs_you: 0 }, truncated: false })
+    }
+    if (args[0] === 'bot' && args[1] === 'work') return okRun({ items: [] })
+    if (args[0] === 'orchestration' && args[1] === 'run-list') return okRun({ runs: [] })
+    if (args[0] === 'automations') return okRun({ automations: [] })
+    if (args[0] === 'account') return okRun({ rateLimits: {} })
+    throw new Error(`unexpected command: ${args.join(' ')}`)
+  })
+  const access = new Access(dir)
+  let web!: Web
+  const deck = new Deck(
+    cli,
+    dir,
+    kind => (kind === 'telemetry' ? web.broadcastTelemetry() : web.broadcast()),
+    undefined,
+    undefined,
+    new TelemetrySampler({ codexDirs: [], agyDirs: [], claudeDirs: [] })
+  )
+  web = new Web(deck, access, dir)
+  let origin = ''
+  const server = createServer((req, res) => void web.handle({ channel: 'usb', origin }, req, res))
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  try {
+    await deck.tick()
+    assert.equal(deck.snapshot.workItems?.length, 200)
+    const issued = access.pair(access.pairCode().code, 'Test', 'usb')
+    assert(issued)
+    const headers = { Cookie: `deck_usb=${issued}` }
+
+    // 1) /api/events initial snapshot frame omits workItems & orchestrationGoals, carries workItemsRevision
+    const ac = new AbortController()
+    const sseRes = await fetch(`${origin}/api/events`, { headers, signal: ac.signal })
+    assert.equal(sseRes.status, 200)
+    const reader = sseRes.body!.getReader()
+    const dec = new TextDecoder()
+    let buf = ''
+    let snapEvent = ''
+    let telEvent = ''
+    while (!snapEvent) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      const m = buf.match(/event: snapshot\ndata: ([^\n]+)\n\n/)
+      if (m) snapEvent = m[1]
+    }
+    assert(snapEvent.length > 0 && snapEvent.length < 20_000, `hot SSE snapshot should be compact, got ${snapEvent.length} B`)
+    const hotSnap = JSON.parse(snapEvent)
+    assert.equal(hotSnap.workItems, undefined)
+    assert.equal(hotSnap.orchestrationGoals, undefined)
+    assert.equal(hotSnap.workItemsSummary.openCount, 5)
+    assert.equal(typeof hotSnap.workItemsRevision, 'string')
+    assert(hotSnap.workItemsRevision.length > 0)
+
+    // 2) broadcastTelemetry sends tiny `event: telemetry` frame (< 2KB)
+    web.broadcastTelemetry()
+    while (!telEvent) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      const m = buf.match(/event: telemetry\ndata: ([^\n]+)\n\n/)
+      if (m) telEvent = m[1]
+    }
+    assert(telEvent.length > 0 && telEvent.length < 2048, `telemetry event should be tiny, got ${telEvent.length} B`)
+    ac.abort()
+
+    // 3) Cold /api/work-items serves full 200 items + matching revision on demand
+    const coldRes = await fetch(`${origin}/api/work-items`, { headers })
+    assert.equal(coldRes.status, 200)
+    const cold = await coldRes.json()
+    assert.equal(cold.workItems.length, 200)
+    assert.equal(cold.workItemsRevision, hotSnap.workItemsRevision)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    rmSync(dir, { recursive: true })
+  }
+})
