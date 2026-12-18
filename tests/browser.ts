@@ -1242,17 +1242,28 @@ try {
   deck.snapshot.workItemsMeta = { syncedAt: workNow, refreshing: false, errors: [], partial: false }
   web.broadcast()
 
-  // Switch same-slot left stage to「工作事项」(Level 1: Status Overview Board)
+  // Capture Bot wall top Y before switching to Work Items (must align pixel-for-pixel <= 1px)
+  const botWallTopY = await page.evaluate(() => document.querySelector('.bot-grid')!.getBoundingClientRect().top)
+
+  // Switch same-slot left stage to「工作事项」(Level 1: 3×3 Open Status Overview Board, NO 2nd summary bar)
   await page.locator('[data-stage-tab="items"]').click()
   await page.locator('[data-work-view="overview"]').waitFor()
+  assert.equal(await page.locator('.wi-overview-bar').count(), 0)
   assert.equal(await page.locator('[data-status-card]').count(), 9)
+  assert.equal(await page.locator('[data-status-card]').first().getAttribute('data-status-card'), 'all_open')
+  assert.equal(await page.locator('[data-status-card="done_today"]').count(), 0)
   assert.equal(await page.locator('[data-work-open-count]').textContent(), '2')
   assert.equal(await page.locator('[data-work-today-done]').textContent(), '1')
   // Dual-tagged item #1701 appears in BOTH blocked and needs_decision cards while openCount stays 2
   assert.equal(await page.locator('[data-status-card="blocked"]').getAttribute('data-status-count'), '1')
   assert.equal(await page.locator('[data-status-card="needs_decision"]').getAttribute('data-status-count'), '1')
 
-  // Verify Y900 4 HIG vertical lines & 0 overflow in Work Items Level 1
+  // Verify Bot wall top Y vs Work Items L1 3×3 grid top Y (<= 1px) + Y900 4 HIG vertical lines & 0 overflow
+  const wiGridTopY = await page.evaluate(() => document.querySelector('.wi-status-grid')!.getBoundingClientRect().top)
+  const topAlignDelta = Math.abs(wiGridTopY - botWallTopY)
+  assert(topAlignDelta <= 1, `Bot wall top (${botWallTopY}) vs Work Items L1 grid top (${wiGridTopY}) delta=${topAlignDelta}`)
+  console.log(`Y900 Bot Wall vs Work Items L1 Grid Top Y: bot=${botWallTopY.toFixed(1)}px / workL1=${wiGridTopY.toFixed(1)}px (delta=${topAlignDelta.toFixed(1)}px)`)
+
   const wiY900Lines = async () => page.evaluate(() => {
     const html = document.documentElement
     const deckEl = document.querySelector('.deck')!
@@ -1287,9 +1298,12 @@ try {
   assert(wiL1.minBtn >= 48, `wiL1 minBtn=${wiL1.minBtn}`)
   assert(wiL1.maxDelta <= 0.1, JSON.stringify(wiL1))
 
-  // Drill down Level 1 -> Level 2 by clicking「待决策」card
+  // Drill down Level 1 -> Level 2 by clicking「待决策」card (back button lives in Row 1 .wall-nav, NO 3-row header stack)
   await page.locator('[data-status-card="needs_decision"]').click()
   await page.locator('[data-work-view="list"]').waitFor()
+  assert.equal(await page.locator('.wall-nav [data-wi-back="true"]').count(), 1)
+  assert.equal(await page.locator('.work-stage [data-wi-back="true"]').count(), 0)
+  assert.equal(await page.locator('.wi-list-bar-top').count(), 0)
   assert.equal(await page.locator('[data-wi-scope-label="true"]').textContent(), '待决策')
   assert.equal(await page.locator('[data-work-item-number="1701"]').count(), 1)
   const wiL2 = await wiY900Lines()
@@ -1362,9 +1376,12 @@ try {
   await page.locator('[data-wi-back="true"]').click()
   await page.locator('[data-work-view="overview"]').waitFor()
 
-  // Open independent「工作简报」button -> verify 4 groups, switch dates, click item to inspect, close back to board
+  // Open independent「工作简报」button -> verify zero parent-child inversion (no briefing entry btn, back btn in Row 1 .wall-nav, no .wi-briefing-bar)
   await page.locator('[data-briefing-btn="true"]').click()
   await page.locator('[data-work-view="briefing"]').waitFor()
+  assert.equal(await page.locator('[data-briefing-btn="true"]').count(), 0)
+  assert.equal(await page.locator('.wall-nav [data-briefing-close="true"]').count(), 1)
+  assert.equal(await page.locator('.wi-briefing-bar').count(), 0)
   assert.equal(await page.locator('[data-briefing-count="completed"]').textContent(), '1')
   assert.equal(await page.locator('[data-briefing-count="updatedOpen"]').textContent(), '1')
   assert.equal(await page.locator('[data-briefing-count="carriedOver"]').textContent(), '1')
@@ -1375,6 +1392,13 @@ try {
   assert(wiBrief.maxDelta <= 0.1, JSON.stringify(wiBrief))
   console.log(`Y900 Work Items HIG 4 vertical lines (L1/L2/Briefing): ${wiL1.lines.map(n => n.toFixed(1) + 'px').join(' / ')} (max delta=${Math.max(wiL1.maxDelta, wiL2.maxDelta, wiBrief.maxDelta).toFixed(1)}px)`)
 
+  // Clicking a briefing KPI toggles focused group and clicking again restores all 4 groups
+  await page.locator('[data-briefing-kpi="completed"]').click()
+  assert.equal(await page.locator('[data-briefing-group]').count(), 1)
+  assert.equal(await page.locator('[data-briefing-group="completed"]').count(), 1)
+  await page.locator('[data-briefing-kpi="completed"]').click()
+  assert.equal(await page.locator('[data-briefing-group]').count(), 4)
+
   await page.locator('[data-briefing-period="yesterday"]').click()
   assert.equal(await page.locator('[data-briefing-count="completed"]').textContent(), '0')
   await page.locator('[data-briefing-period="week"]').click()
@@ -1382,6 +1406,18 @@ try {
   await page.locator('[data-briefing-item="1706"]').click()
   assert.equal(await page.locator('.inspector-eyebrow').textContent(), 'LIVE · 工作事项 #1706')
   await page.locator('[data-briefing-close="true"]').click()
+  await page.locator('[data-work-view="overview"]').waitFor()
+
+  // Verify returning from Briefing remembers Level 2 position accurately
+  await page.locator('[data-status-card="blocked"]').click()
+  await page.locator('[data-work-view="list"]').waitFor()
+  assert.equal(await page.locator('[data-wi-scope-label="true"]').textContent(), '执行受阻')
+  await page.locator('[data-briefing-btn="true"]').click()
+  await page.locator('[data-work-view="briefing"]').waitFor()
+  await page.locator('[data-briefing-close="true"]').click()
+  await page.locator('[data-work-view="list"]').waitFor()
+  assert.equal(await page.locator('[data-wi-scope-label="true"]').textContent(), '执行受阻')
+  await page.locator('[data-wi-back="true"]').click()
   await page.locator('[data-work-view="overview"]').waitFor()
 
   // Verify 1280×800 zero overflow across Work Items L1, L2 & Briefing

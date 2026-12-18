@@ -77,27 +77,20 @@ export type WorkItemTag =
   | 'done_today'
   | 'done'
 
-export const WORK_ITEM_BOARD_TAGS: readonly WorkItemTag[] = [
-  'needs_confirm',
-  'needs_decision',
-  'blocked',
-  'in_progress',
-  'waiting_external',
-  'unhandled',
-  'dispatched',
-  'needs_verify',
-  'done_today'
-] as const
-
 export const WORK_ITEM_OPEN_TAGS: readonly WorkItemTag[] = [
-  'needs_confirm',
   'needs_decision',
+  'needs_confirm',
   'blocked',
   'in_progress',
   'waiting_external',
   'unhandled',
   'dispatched',
   'needs_verify'
+] as const
+
+export const WORK_ITEM_BOARD_TAGS: readonly WorkItemTag[] = [
+  ...WORK_ITEM_OPEN_TAGS,
+  'done_today'
 ] as const
 
 export const workItemTagMeta: Record<WorkItemTag, { label: string; short: string; tone: Light | 'ok' | 'stall' }> = {

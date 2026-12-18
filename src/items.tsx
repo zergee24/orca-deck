@@ -1,8 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   computeWorkBriefing,
-  filterWorkItems,
-  formatBeijingDate,
   formatBeijingDateTime,
   type BriefingPeriod
 } from '../shared/briefing.ts'
@@ -11,6 +9,7 @@ import {
   deliveryText,
   eventKey,
   WORK_ITEM_BOARD_TAGS,
+  WORK_ITEM_OPEN_TAGS,
   workItemTagMeta,
   type Detail,
   type OrchestrationGoal,
@@ -88,8 +87,11 @@ function primaryCardTone(item: WorkItemRecord): string {
   return 'idle'
 }
 
+type BriefingSectionKey = 'all' | 'completed' | 'updatedOpen' | 'carriedOver' | 'orchestrations'
+
 export function WorkItemsStage({
   workItems,
+  filteredItems,
   summary,
   meta,
   orchestrations,
@@ -104,15 +106,13 @@ export function WorkItemsStage({
   offline,
   onEnterScope,
   onBackToOverview,
-  onCloseBriefing,
-  onChangeBriefingPeriod,
-  onChangeBriefingDate,
   onSelectItem,
   onTogglePin,
   onRefresh,
   onClearQuery
 }: {
   workItems: WorkItemRecord[]
+  filteredItems: WorkItemRecord[]
   summary: WorkItemsSummary
   meta: WorkItemsMeta
   orchestrations: OrchestrationGoal[]
@@ -127,29 +127,37 @@ export function WorkItemsStage({
   offline: boolean
   onEnterScope: (scope: WorkBoardScope) => void
   onBackToOverview: () => void
-  onCloseBriefing: () => void
-  onChangeBriefingPeriod: (period: BriefingPeriod) => void
-  onChangeBriefingDate: (date: string) => void
   onSelectItem: (itemNumber: number) => void
   onTogglePin: (item: WorkItemRecord) => void
   onRefresh: () => void
   onClearQuery: () => void
 }) {
-  const effectiveLevel = query.trim() ? 'list' : level
-  const effectiveScope: WorkBoardScope = query.trim() && level === 'overview' ? 'all_open' : activeScope
+  const [briefingSection, setBriefingSection] = useState<BriefingSectionKey>('all')
+  const briefingScrollRef = useRef<HTMLDivElement>(null)
 
-  const filteredItems = useMemo(
-    () => filterWorkItems(workItems, { tag: effectiveScope, query }),
-    [workItems, effectiveScope, query]
-  )
+  useEffect(() => {
+    setBriefingSection('all')
+  }, [briefingOpen, briefingPeriod, briefingDate])
 
   const briefing = useMemo(
     () => computeWorkBriefing(workItems, orchestrations, briefingPeriod, now, briefingDate),
     [workItems, orchestrations, briefingPeriod, now, briefingDate]
   )
 
+  const openOverviewCard = useMemo(() => {
+    const openItems = workItems.filter(it => it.isOpen)
+    const failedItems = openItems.filter(it => it.failedCount > 0 || it.blockedCount > 0).length
+    const staleItems = openItems.filter(it => it.staleOver24h).length
+    return {
+      count: summary.openCount,
+      failedItems,
+      staleItems,
+      previews: openItems.slice(0, 2)
+    }
+  }, [workItems, summary.openCount])
+
   const tagCards = useMemo(() => {
-    return WORK_ITEM_BOARD_TAGS.map(tag => {
+    return WORK_ITEM_OPEN_TAGS.map(tag => {
       const matched = workItems.filter(it => it.tags.includes(tag))
       const failedItems = matched.filter(it => it.failedCount > 0 || it.blockedCount > 0).length
       const staleItems = matched.filter(it => it.staleOver24h).length
@@ -164,56 +172,15 @@ export function WorkItemsStage({
     })
   }, [workItems])
 
+  const toggleBriefingSection = (key: Exclude<BriefingSectionKey, 'all'>) => {
+    setBriefingSection(prev => (prev === key ? 'all' : key))
+    briefingScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
   if (briefingOpen) {
+    const showGroup = (key: Exclude<BriefingSectionKey, 'all'>) => briefingSection === 'all' || briefingSection === key
     return (
       <div className="work-stage briefing-mode" data-work-view="briefing">
-        <div className="wi-briefing-bar">
-          <div className="wi-briefing-bar-left">
-            <button
-              type="button"
-              className="btn-secondary wi-back-btn"
-              data-briefing-close="true"
-              onClick={onCloseBriefing}
-            >
-              ← 返回看板
-            </button>
-            <div className="wi-briefing-title-group">
-              <span className="eyebrow">BRIEFING · 北京时间 UTC+8</span>
-              <strong className="wi-briefing-range">{briefing.window.dateLabel}</strong>
-            </div>
-          </div>
-          <div className="wi-briefing-controls">
-            <div className="wi-period-group" role="group" aria-label="简报周期">
-              {(['today', 'yesterday', 'week'] as const).map(p => (
-                <button
-                  key={p}
-                  type="button"
-                  className="btn-ghost wi-period-btn"
-                  data-briefing-period={p}
-                  aria-pressed={briefingPeriod === p}
-                  onClick={() => onChangeBriefingPeriod(p)}
-                >
-                  {p === 'today' ? '今天' : p === 'yesterday' ? '昨天' : '本周'}
-                </button>
-              ))}
-            </div>
-            <label className="wi-date-wrap" aria-label="指定北京时间日期">
-              <input
-                type="date"
-                className="wi-date-input"
-                data-briefing-date="true"
-                value={briefingPeriod === 'date' ? briefingDate : formatBeijingDate(now)}
-                onChange={event => {
-                  if (event.target.value) {
-                    onChangeBriefingDate(event.target.value)
-                    onChangeBriefingPeriod('date')
-                  }
-                }}
-              />
-            </label>
-          </div>
-        </div>
-
         {meta.errors.length > 0 && (
           <div className="wi-error-banner" role="alert" data-work-errors="true">
             <i className="led needs" aria-hidden="true" />
@@ -221,143 +188,177 @@ export function WorkItemsStage({
           </div>
         )}
 
-        <div className="wi-briefing-kpis">
-          <div className="wi-bkpi tone-ok">
+        <div className="wi-briefing-kpis" role="group" aria-label="简报分组筛选">
+          <button
+            type="button"
+            className={`wi-bkpi tone-ok ${briefingSection === 'completed' ? 'active' : ''}`}
+            data-briefing-kpi="completed"
+            aria-pressed={briefingSection === 'completed'}
+            onClick={() => toggleBriefingSection('completed')}
+          >
             <span className="eyebrow">已完成</span>
             <b data-briefing-count="completed">{briefing.completed.length}</b>
-          </div>
-          <div className="wi-bkpi tone-running">
+          </button>
+          <button
+            type="button"
+            className={`wi-bkpi tone-running ${briefingSection === 'updatedOpen' ? 'active' : ''}`}
+            data-briefing-kpi="updatedOpen"
+            aria-pressed={briefingSection === 'updatedOpen'}
+            onClick={() => toggleBriefingSection('updatedOpen')}
+          >
             <span className="eyebrow">更新仍未结</span>
             <b data-briefing-count="updatedOpen">{briefing.updatedOpen.length}</b>
-          </div>
-          <div className="wi-bkpi tone-needs">
+          </button>
+          <button
+            type="button"
+            className={`wi-bkpi tone-needs ${briefingSection === 'carriedOver' ? 'active' : ''}`}
+            data-briefing-kpi="carriedOver"
+            aria-pressed={briefingSection === 'carriedOver'}
+            onClick={() => toggleBriefingSection('carriedOver')}
+          >
             <span className="eyebrow">此前遗留</span>
             <b data-briefing-count="carriedOver">{briefing.carriedOver.length}</b>
-          </div>
-          <div className="wi-bkpi tone-unread">
+          </button>
+          <button
+            type="button"
+            className={`wi-bkpi tone-unread ${briefingSection === 'orchestrations' ? 'active' : ''}`}
+            data-briefing-kpi="orchestrations"
+            aria-pressed={briefingSection === 'orchestrations'}
+            onClick={() => toggleBriefingSection('orchestrations')}
+          >
             <span className="eyebrow">编排目标</span>
             <b data-briefing-count="orchestrations">{briefing.orchestrations.length}</b>
-          </div>
+          </button>
         </div>
 
-        <div className="wi-briefing-scroll">
-          <BriefingItemGroup
-            id="completed"
-            eyebrow="COMPLETED · 已完成（按结项时间）"
-            emptyText="该时间窗内暂无已结项事项"
-            items={briefing.completed}
-            selectedNumber={selectedNumber}
-            now={now}
-            showClosedTime
-            onSelectItem={onSelectItem}
-          />
-          <BriefingItemGroup
-            id="updatedOpen"
-            eyebrow="UPDATED · 更新后仍未结"
-            emptyText="该时间窗内暂无更新后仍未结事项"
-            items={briefing.updatedOpen}
-            selectedNumber={selectedNumber}
-            now={now}
-            onSelectItem={onSelectItem}
-          />
-          <BriefingItemGroup
-            id="carriedOver"
-            eyebrow="CARRIED OVER · 此前遗留"
-            emptyText="当前无更早遗留未结事项"
-            items={briefing.carriedOver}
-            selectedNumber={selectedNumber}
-            now={now}
-            onSelectItem={onSelectItem}
-          />
-          <section className="wi-bgroup" data-briefing-group="orchestrations">
-            <div className="wi-bgroup-head">
-              <span className="eyebrow">ORCHESTRATIONS · 编排目标</span>
-              <span className="wi-bgroup-count">{briefing.orchestrations.length}</span>
-            </div>
-            {briefing.orchestrations.length === 0 ? (
-              <div className="wi-bgroup-empty">该时间窗内暂无编排目标记录</div>
-            ) : (
-              <div className="wi-blist">
-                {briefing.orchestrations.map(goal => {
-                  const pct = goal.total > 0 ? Math.round((goal.completed / goal.total) * 100) : 0
-                  const hasRisk = goal.failedCount > 0 || goal.blockedCount > 0
-                  return (
-                    <button
-                      key={goal.id}
-                      type="button"
-                      className={`wi-orch-row ${hasRisk ? 'has-risk' : ''} ${goal.linkedItemNumber !== null && selectedNumber === goal.linkedItemNumber ? 'selected' : ''}`}
-                      disabled={goal.linkedItemNumber === null}
-                      onClick={() => { if (goal.linkedItemNumber !== null) onSelectItem(goal.linkedItemNumber) }}
-                    >
-                      <div className="wi-orch-main">
-                        <strong className="sensitive">{goal.objective}</strong>
-                        <div className="wi-orch-meta">
-                          <span className="mono-inline">进度 {goal.completed}/{goal.total}</span>
-                          {goal.runningCount > 0 && <span className="wi-mini-badge running">运行 {goal.runningCount}</span>}
-                          {goal.failedCount > 0 && <span className="wi-mini-badge error">失败 {goal.failedCount}</span>}
-                          {goal.blockedCount > 0 && <span className="wi-mini-badge stall">阻塞 {goal.blockedCount}</span>}
-                          {goal.linkedItemNumber !== null && (
-                            <span className="wi-orch-link sensitive">关联 #{goal.linkedItemNumber} ›</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="wi-orch-prog">
-                        <span className="mono-inline">{pct}%</span>
-                        <div className="wi-prog-track" aria-hidden="true">
-                          <i className={hasRisk ? 'error' : pct >= 100 ? 'ok' : 'running'} style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                    </button>
-                  )
-                })}
+        <div className="wi-briefing-scroll" ref={briefingScrollRef}>
+          {showGroup('completed') && (
+            <BriefingItemGroup
+              id="completed"
+              eyebrow={`COMPLETED · 已完成（${briefing.window.dateLabel}）`}
+              emptyText="该时间窗内暂无已结项事项"
+              items={briefing.completed}
+              selectedNumber={selectedNumber}
+              now={now}
+              showClosedTime
+              onSelectItem={onSelectItem}
+            />
+          )}
+          {showGroup('updatedOpen') && (
+            <BriefingItemGroup
+              id="updatedOpen"
+              eyebrow="UPDATED · 更新后仍未结"
+              emptyText="该时间窗内暂无更新后仍未结事项"
+              items={briefing.updatedOpen}
+              selectedNumber={selectedNumber}
+              now={now}
+              onSelectItem={onSelectItem}
+            />
+          )}
+          {showGroup('carriedOver') && (
+            <BriefingItemGroup
+              id="carriedOver"
+              eyebrow="CARRIED OVER · 此前遗留"
+              emptyText="当前无更早遗留未结事项"
+              items={briefing.carriedOver}
+              selectedNumber={selectedNumber}
+              now={now}
+              onSelectItem={onSelectItem}
+            />
+          )}
+          {showGroup('orchestrations') && (
+            <section className="wi-bgroup" data-briefing-group="orchestrations">
+              <div className="wi-bgroup-head">
+                <span className="eyebrow">ORCHESTRATIONS · 编排目标</span>
+                <span className="wi-bgroup-count">{briefing.orchestrations.length}</span>
               </div>
-            )}
-          </section>
+              {briefing.orchestrations.length === 0 ? (
+                <div className="wi-bgroup-empty">该时间窗内暂无编排目标记录</div>
+              ) : (
+                <div className="wi-blist">
+                  {briefing.orchestrations.map(goal => {
+                    const pct = goal.total > 0 ? Math.round((goal.completed / goal.total) * 100) : 0
+                    const hasRisk = goal.failedCount > 0 || goal.blockedCount > 0
+                    return (
+                      <button
+                        key={goal.id}
+                        type="button"
+                        className={`wi-orch-row ${hasRisk ? 'has-risk' : ''} ${goal.linkedItemNumber !== null && selectedNumber === goal.linkedItemNumber ? 'selected' : ''}`}
+                        disabled={goal.linkedItemNumber === null}
+                        onClick={() => { if (goal.linkedItemNumber !== null) onSelectItem(goal.linkedItemNumber) }}
+                      >
+                        <div className="wi-orch-main">
+                          <strong className="sensitive">{goal.objective}</strong>
+                          <div className="wi-orch-meta">
+                            <span className="mono-inline">进度 {goal.completed}/{goal.total}</span>
+                            {goal.runningCount > 0 && <span className="wi-mini-badge running">运行 {goal.runningCount}</span>}
+                            {goal.failedCount > 0 && <span className="wi-mini-badge error">失败 {goal.failedCount}</span>}
+                            {goal.blockedCount > 0 && <span className="wi-mini-badge stall">阻塞 {goal.blockedCount}</span>}
+                            {goal.linkedItemNumber !== null && (
+                              <span className="wi-orch-link sensitive">关联 #{goal.linkedItemNumber} ›</span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="wi-orch-prog">
+                          <span className="mono-inline">{pct}%</span>
+                          <div className="wi-prog-track" aria-hidden="true">
+                            <i className={hasRisk ? 'error' : pct >= 100 ? 'ok' : 'running'} style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </div>
     )
   }
 
-  if (effectiveLevel === 'overview') {
+  if (level === 'overview') {
+    const allLit = openOverviewCard.count > 0
     return (
       <div className="work-stage overview-mode" data-work-view="overview">
-        <div className="wi-overview-bar">
-          <div className="wi-overview-stats">
-            <span className="wi-stat-pill">
-              <span className="eyebrow">未结总数</span>
-              <strong data-work-open-count={summary.openCount}>{summary.openCount}</strong>
-            </span>
-            <span className="wi-stat-pill ok">
-              <span className="eyebrow">今日完成</span>
-              <strong data-work-today-done={summary.todayCompletedCount}>{summary.todayCompletedCount}</strong>
-            </span>
-            <span className="wi-sync-note">
-              {meta.refreshing
-                ? '正在刷新事项…'
-                : meta.syncedAt
-                  ? `更新于 ${formatRelativeAge(now, meta.syncedAt)} 前`
-                  : '等待首次同步'}
-            </span>
-            {meta.errors.length > 0 && (
-              <span className="wi-err-pill" title={meta.errors.join('；')} data-work-errors="true">
-                <i className="led needs" aria-hidden="true" />
-                <span>部分读取异常 ({meta.errors.length})</span>
-              </span>
-            )}
-          </div>
+        <section className="wi-status-grid" aria-label="工作事项状态总览">
           <button
             type="button"
-            className="btn-secondary wi-all-open-btn"
+            className={`wi-status-card wi-status-card-all ${allLit ? 'lit tone-all' : 'dim'}`}
+            data-status-card="all_open"
             data-enter-all-open="true"
+            data-status-count={openOverviewCard.count}
             onClick={() => onEnterScope('all_open')}
           >
-            <span>全部未结</span>
-            <span className="standalone-num">{summary.openCount}</span>
-            <span className="chev" aria-hidden="true">›</span>
+            <span className="wi-sc-head">
+              <span className="wi-sc-label">
+                <i className={`led ${allLit ? 'all-open' : 'idle'}`} aria-hidden="true" />
+                <span>全部未结</span>
+              </span>
+              <span className="wi-sc-badges">
+                {openOverviewCard.failedItems > 0 && <span className="wi-mini-badge error">异常 {openOverviewCard.failedItems}</span>}
+                {openOverviewCard.staleItems > 0 && <span className="wi-mini-badge stall">&gt;24h · {openOverviewCard.staleItems}</span>}
+              </span>
+            </span>
+            <span className="wi-sc-count-row">
+              <strong className="wi-sc-count" data-work-open-count={openOverviewCard.count}>{openOverviewCard.count}</strong>
+              <span className="wi-sc-unit">{allLit ? '项 · 去重 ›' : '项'}</span>
+            </span>
+            <span className="wi-sc-previews">
+              {openOverviewCard.previews.length > 0 ? (
+                openOverviewCard.previews.map(prev => (
+                  <span key={prev.uid} className="wi-sc-preview-line sensitive">
+                    {prev.pinned && <span className="wi-pin-dot" aria-label="已置顶">★</span>}
+                    <span className="wi-sc-num">#{prev.number}</span>
+                    <span className="wi-sc-title">{prev.title}</span>
+                  </span>
+                ))
+              ) : (
+                <span className="wi-sc-empty">当前无未结工作事项</span>
+              )}
+            </span>
           </button>
-        </div>
 
-        <section className="wi-status-grid" aria-label="工作事项状态总览">
           {tagCards.map(card => {
             const lit = card.count > 0
             return (
@@ -404,68 +405,41 @@ export function WorkItemsStage({
     )
   }
 
-  const scopeLabel = effectiveScope === 'all_open' ? '全部未结' : workItemTagMeta[effectiveScope].label
+  const scopeLabel = activeScope === 'all_open' ? '全部未结' : workItemTagMeta[activeScope].label
 
   return (
     <div className="work-stage list-mode" data-work-view="list">
-      <div className="wi-list-bar">
-        <div className="wi-list-bar-top">
-          <button
-            type="button"
-            className="btn-secondary wi-back-btn"
-            data-wi-back="true"
-            onClick={onBackToOverview}
-          >
-            ← 全部状态
-          </button>
-          <div className="wi-breadcrumb">
-            <strong data-wi-scope-label="true">{scopeLabel}</strong>
-            <span className="wi-crumb-count">{filteredItems.length}</span>
-            {query.trim() && (
-              <button type="button" className="btn-ghost wi-query-chip" onClick={onClearQuery}>
-                筛选：{query.trim()} ✕
-              </button>
-            )}
-          </div>
-          {meta.errors.length > 0 && (
-            <span className="wi-err-pill" title={meta.errors.join('；')} data-work-errors="true">
-              <i className="led needs" aria-hidden="true" />
-              <span>部分读取异常</span>
-            </span>
-          )}
-        </div>
-        <div className="wi-tag-rail" role="tablist" aria-label="快捷切换事项状态">
-          <button
-            type="button"
-            role="tab"
-            className={`wi-rail-pill ${effectiveScope === 'all_open' ? 'active' : ''}`}
-            aria-selected={effectiveScope === 'all_open'}
-            data-rail-tag="all_open"
-            onClick={() => onEnterScope('all_open')}
-          >
-            <span>全部未结</span>
-            <b>{summary.openCount}</b>
-          </button>
-          {WORK_ITEM_BOARD_TAGS.map(tag => {
-            const count = summary.byTag[tag] ?? 0
-            const info = workItemTagMeta[tag]
-            return (
-              <button
-                key={tag}
-                type="button"
-                role="tab"
-                className={`wi-rail-pill ${effectiveScope === tag ? 'active' : ''} ${count === 0 ? 'zero' : `tone-${info.tone}`}`}
-                aria-selected={effectiveScope === tag}
-                data-rail-tag={tag}
-                onClick={() => onEnterScope(tag)}
-              >
-                <i className={`led ${count > 0 ? info.tone : 'idle'}`} aria-hidden="true" />
-                <span>{info.short}</span>
-                <b>{count}</b>
-              </button>
-            )
-          })}
-        </div>
+      <div className="wi-tag-rail" role="tablist" aria-label="快捷切换事项状态">
+        <button
+          type="button"
+          role="tab"
+          className={`wi-rail-pill ${activeScope === 'all_open' ? 'active' : ''}`}
+          aria-selected={activeScope === 'all_open'}
+          data-rail-tag="all_open"
+          onClick={() => onEnterScope('all_open')}
+        >
+          <span>全部未结</span>
+          <b>{summary.openCount}</b>
+        </button>
+        {WORK_ITEM_BOARD_TAGS.map(tag => {
+          const count = summary.byTag[tag] ?? 0
+          const info = workItemTagMeta[tag]
+          return (
+            <button
+              key={tag}
+              type="button"
+              role="tab"
+              className={`wi-rail-pill ${activeScope === tag ? 'active' : ''} ${count === 0 ? 'zero' : `tone-${info.tone}`}`}
+              aria-selected={activeScope === tag}
+              data-rail-tag={tag}
+              onClick={() => onEnterScope(tag)}
+            >
+              <i className={`led ${count > 0 ? info.tone : 'idle'}`} aria-hidden="true" />
+              <span>{info.short}</span>
+              <b>{count}</b>
+            </button>
+          )
+        })}
       </div>
 
       <div className="wi-card-scroll">
@@ -475,7 +449,7 @@ export function WorkItemsStage({
             <div className="wi-empty-actions">
               {query.trim() && <button type="button" className="btn-secondary" onClick={onClearQuery}>清除搜索</button>}
               <button type="button" className="btn-secondary" disabled={offline} onClick={onRefresh}>重新刷新</button>
-              <button type="button" className="btn-secondary" onClick={onBackToOverview}>返回全部状态</button>
+              <button type="button" className="btn-secondary" onClick={onBackToOverview}>返回状态看板</button>
             </div>
           </div>
         ) : (

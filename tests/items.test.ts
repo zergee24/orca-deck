@@ -8,7 +8,7 @@ import { Access } from '../server/access.ts'
 import { Orca, type Run } from '../server/cli.ts'
 import { Deck } from '../server/deck.ts'
 import { Web } from '../server/http.ts'
-import { aggregateWorkItems, classifyWorkItemTags } from '../server/items.ts'
+import { aggregateWorkItems, classifyWorkItemTags, isBlockedWaitText } from '../server/items.ts'
 import { detailFrom } from '../server/model.ts'
 import { TelemetrySampler } from '../server/telemetry.ts'
 import {
@@ -201,6 +201,80 @@ test('all 8 open status tags, pinned-first sorting, >24h stale detection, and co
     filterWorkItems(workItems, { tag: 'all_open', query: '#3002' }).map(i => i.number),
     [3002]
   )
+})
+
+test('blocked text fallback ignores patrol log stats (WarnException / 0报错) while catching real blockers & failed workers', () => {
+  const now = Date.parse('2026-06-16T08:00:00Z')
+
+  // Benign patrol / observation notes must NEVER false-positive as blocked
+  for (const waitText of [
+    '等待下轮巡检，当前 0报错，WarnException 已收敛',
+    '灰度观察中：WarnException 2 条已忽略，0异常，等待窗口结束',
+    '继续观察：0 failed，无异常，待次日复核',
+    '未受阻，无阻塞，等待外部发布窗口',
+    'not blocked, waiting for external approval',
+    'unblocked and queued for next cycle'
+  ]) {
+    assert.equal(isBlockedWaitText(waitText), false, `should not match blocked: ${waitText}`)
+    const tags = classifyWorkItemTags({
+      status: 'waiting',
+      hasDecisionChoices: false,
+      questionText: '',
+      waitText,
+      title: '巡检观察事项',
+      executions: [],
+      closedAt: null,
+      now
+    })
+    assert.equal(tags.includes('blocked'), false, `waitText falsely tagged blocked: ${waitText}`)
+    assert.equal(tags.includes('waiting_external'), true)
+  }
+
+  // Explicit blocking wording in waitText MUST match blocked
+  for (const waitText of [
+    '执行受阻，等待权限开通',
+    '当前阻塞在第三方证书审批',
+    '构建流水线卡住，待排查',
+    'Task blocked on upstream API key'
+  ]) {
+    assert.equal(isBlockedWaitText(waitText), true, `should match blocked: ${waitText}`)
+    const tags = classifyWorkItemTags({
+      status: 'waiting',
+      hasDecisionChoices: false,
+      questionText: '',
+      waitText,
+      title: '受阻事项',
+      executions: [],
+      closedAt: null,
+      now
+    })
+    assert.equal(tags.includes('blocked'), true, `waitText missed blocked: ${waitText}`)
+  }
+
+  // Real failed / escalated / blocked worker executions ALWAYS tag blocked even with benign waitText
+  const tagsWithFailedExec = classifyWorkItemTags({
+    status: 'waiting',
+    hasDecisionChoices: false,
+    questionText: '',
+    waitText: '等待重试，0报错统计',
+    title: '关联执行异常事项',
+    executions: [{
+      id: 'exec-1',
+      title: '回归执行',
+      state: 'escalated',
+      failed: false,
+      blocked: true,
+      active: false,
+      completed: false,
+      startedAt: now - 600_000,
+      updatedAt: now - 60_000,
+      settledAt: null,
+      source: 'work'
+    }],
+    closedAt: null,
+    now
+  })
+  assert.equal(tagsWithFailedExec.includes('blocked'), true)
 })
 
 test('Beijing time (Asia/Shanghai UTC+8) midnight boundaries and briefing periods (today/yesterday/week/date)', () => {

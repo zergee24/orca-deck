@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { formatBeijingDate, summarizeWorkItems, type BriefingPeriod } from '../shared/briefing.ts'
+import { beijingPeriodRange, filterWorkItems, formatBeijingDate, summarizeWorkItems, type BriefingPeriod } from '../shared/briefing.ts'
 import { computeQuestionFingerprint, makeBody } from '../shared/decision.ts'
-import { compareSessions, deliveryText, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, type Bot, type DeckMode, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord } from '../shared/types.ts'
+import { compareSessions, deliveryText, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, workItemTagMeta, type Bot, type DeckMode, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord } from '../shared/types.ts'
 import { BriefingIcon, RefreshIcon, SearchIcon, WorkItemInspector, WorkItemsStage, type WorkBoardScope } from './items.tsx'
 import {
   ACKED_ERRORS_KEY, acknowledgeBotError, answers, automationProgress, botLight, botMaxRunningElapsedMs,
@@ -669,6 +669,14 @@ function App() {
   const workItemsMeta = snapshot?.workItemsMeta ?? { syncedAt: null, refreshing: false, errors: [], partial: false }
   const orchestrationGoals = snapshot?.orchestrationGoals ?? []
   const workNeedsAttention = (workItemsSummary.byTag.needs_confirm ?? 0) + (workItemsSummary.byTag.needs_decision ?? 0) > 0
+  const workSynced = Boolean(workItemsMeta.syncedAt || workItems.length > 0)
+  const effectiveWorkLevel: 'overview' | 'list' = workQuery.trim() ? 'list' : workLevel
+  const effectiveWorkScope: WorkBoardScope = workQuery.trim() && workLevel === 'overview' ? 'all_open' : workScope
+  const filteredWorkItems = stageView === 'items' && !briefingOpen && effectiveWorkLevel === 'list'
+    ? filterWorkItems(workItems, { tag: effectiveWorkScope, query: workQuery })
+    : []
+  const workScopeLabel = effectiveWorkScope === 'all_open' ? '全部未结' : workItemTagMeta[effectiveWorkScope].label
+  const briefingWindow = beijingPeriodRange(briefingPeriod, now, briefingDate)
   const bots = snapshot?.bots ?? []
   const stand = snapshot?.standalone ?? []
   const totalPages = Math.max(1, Math.ceil(bots.length / 6))
@@ -949,49 +957,48 @@ function App() {
             </div>
           </div>
 
-          {/* Module 3: Same-Slot Stage Switcher (Bot 会话 | 工作事项) & Contextual Controls */}
-          <div className="wall-nav">
-            <div className="wall-nav-left">
-              <div className="wall-tabs wall-title" role="tablist" aria-label="主视图切换">
-                <button
-                  type="button"
-                  role="tab"
-                  className={`wall-tab ${stageView === 'bots' ? 'active' : ''}`}
-                  data-stage-tab="bots"
-                  aria-selected={stageView === 'bots'}
-                  onClick={() => { activity.current = Date.now(); setStageView('bots') }}
-                >
-                  <span>Bot 会话</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className={`wall-tab ${stageView === 'items' ? 'active' : ''}`}
-                  data-stage-tab="items"
-                  aria-selected={stageView === 'items'}
-                  onClick={() => { activity.current = Date.now(); setStageView('items') }}
-                >
-                  {workNeedsAttention && <i className="led needs wall-tab-dot" aria-hidden="true" />}
-                  <span>工作事项</span>
-                  <span className="wall-tab-badge">
-                    {workItemsMeta.syncedAt || workItems.length > 0 ? workItemsSummary.openCount : '—'}
-                  </span>
-                </button>
-              </div>
-              {stageView === 'bots' && (
-                <>
+          {/* Module 3: Unified Single-Row Stage Header (Zero Parent-Child Inversion) */}
+          <div
+            className="wall-nav"
+            data-nav-mode={stageView === 'bots' ? 'bots' : briefingOpen ? 'briefing' : effectiveWorkLevel === 'list' ? 'items-list' : 'items-overview'}
+          >
+            {stageView === 'bots' ? (
+              <>
+                <div className="wall-nav-left">
+                  <div className="wall-tabs wall-title" role="tablist" aria-label="主视图切换">
+                    <button
+                      type="button"
+                      role="tab"
+                      className="wall-tab active"
+                      data-stage-tab="bots"
+                      aria-selected={true}
+                      onClick={() => { activity.current = Date.now(); setStageView('bots') }}
+                    >
+                      <span>Bot 会话</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="wall-tab"
+                      data-stage-tab="items"
+                      aria-selected={false}
+                      onClick={() => { activity.current = Date.now(); setStageView('items') }}
+                    >
+                      {workNeedsAttention && <i className="led needs wall-tab-dot" aria-hidden="true" />}
+                      <span>工作事项</span>
+                      <span className="wall-tab-badge">
+                        {workSynced ? workItemsSummary.openCount : '—'}
+                      </span>
+                    </button>
+                  </div>
                   <span className="eyebrow wall-count">BOTS · {bots.length}</span>
                   {items.length === 0 && (
                     needsKind === 'clear'
                       ? <span className="wall-clear-pill ok" data-wall-needs="clear">✓ 已清</span>
                       : <span className="wall-clear-pill unverified" data-wall-needs="unverified">待核</span>
                   )}
-                </>
-              )}
-            </div>
-            <div className="wall-nav-right">
-              {stageView === 'bots' ? (
-                <>
+                </div>
+                <div className="wall-nav-right">
                   {stand.length > 0 && (
                     <button
                       aria-pressed={selected.type === 'standalone'}
@@ -1015,34 +1022,64 @@ function App() {
                       <button className="btn-ghost pager-arrow" aria-label="下一页 Bot" disabled={visiblePage + 1 === totalPages} onClick={() => goToPage(visiblePage + 1, 1)}>›</button>
                     </div>
                   )}
-                </>
-              ) : (
-                <>
-                  {!briefingOpen && (
-                    <label className="wi-search-box" aria-label="关键词搜索工作事项">
-                      <SearchIcon />
-                      <input
-                        type="search"
-                        value={workQuery}
-                        placeholder="搜索事项 / Bot…"
-                        data-work-search="true"
-                        onChange={event => {
+                </div>
+              </>
+            ) : briefingOpen ? (
+              <>
+                <div className="wall-nav-left">
+                  <button
+                    type="button"
+                    className="btn-secondary wi-back-btn wall-title"
+                    data-briefing-close="true"
+                    onClick={() => {
+                      activity.current = Date.now()
+                      setBriefingOpen(false)
+                    }}
+                  >
+                    ← 返回工作事项
+                  </button>
+                  <div className="wi-nav-scope wi-briefing-heading">
+                    <strong data-briefing-title="true">工作简报</strong>
+                    <span className="wi-tz-badge">
+                      {briefingPeriod === 'week'
+                        ? `${briefingWindow.startDate.slice(5)}~${briefingWindow.endDate.slice(5)} · UTC+8`
+                        : 'UTC+8'}
+                    </span>
+                  </div>
+                </div>
+                <div className="wall-nav-right">
+                  <div className="wi-period-group" role="group" aria-label="简报周期">
+                    {(['today', 'yesterday', 'week'] as const).map(p => (
+                      <button
+                        key={p}
+                        type="button"
+                        className="btn-ghost wi-period-btn"
+                        data-briefing-period={p}
+                        aria-pressed={briefingPeriod === p}
+                        onClick={() => {
                           activity.current = Date.now()
-                          setWorkQuery(event.target.value)
+                          setBriefingPeriod(p)
                         }}
-                      />
-                      {workQuery && (
-                        <button
-                          type="button"
-                          className="btn-ghost wi-search-clear"
-                          aria-label="清除搜索"
-                          onClick={() => setWorkQuery('')}
-                        >
-                          ✕
-                        </button>
-                      )}
-                    </label>
-                  )}
+                      >
+                        {p === 'today' ? '今天' : p === 'yesterday' ? '昨天' : '本周'}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="wi-date-wrap" aria-label="指定北京时间日期">
+                    <input
+                      type="date"
+                      className="wi-date-input"
+                      data-briefing-date="true"
+                      value={briefingPeriod === 'date' ? briefingDate : briefingWindow.startDate}
+                      onChange={event => {
+                        if (event.target.value) {
+                          activity.current = Date.now()
+                          setBriefingDate(event.target.value)
+                          setBriefingPeriod('date')
+                        }
+                      }}
+                    />
+                  </label>
                   <button
                     type="button"
                     className="btn-secondary wi-refresh-btn"
@@ -1052,25 +1089,183 @@ function App() {
                     onClick={() => void refreshWorkItems()}
                   >
                     <RefreshIcon spinning={workRefreshing || workItemsMeta.refreshing} />
-                    <span>刷新</span>
+                  </button>
+                </div>
+              </>
+            ) : effectiveWorkLevel === 'list' ? (
+              <>
+                <div className="wall-nav-left">
+                  <button
+                    type="button"
+                    className="btn-secondary wi-back-btn wall-title"
+                    data-wi-back="true"
+                    onClick={() => {
+                      activity.current = Date.now()
+                      setWorkQuery('')
+                      setWorkLevel('overview')
+                    }}
+                  >
+                    ← 状态看板
+                  </button>
+                  <div className="wi-nav-scope">
+                    <strong data-wi-scope-label="true">{workScopeLabel}</strong>
+                    <span className="wi-nav-sep" aria-hidden="true">·</span>
+                    <span className="wi-crumb-count" data-wi-scope-count={filteredWorkItems.length}>{filteredWorkItems.length}</span>
+                  </div>
+                  {workItemsMeta.errors.length > 0 && (
+                    <span className="wi-err-pill" title={workItemsMeta.errors.join('；')} data-work-errors="true">
+                      <i className="led needs" aria-hidden="true" />
+                      <span>异常 {workItemsMeta.errors.length}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="wall-nav-right">
+                  <label className="wi-search-box" aria-label="关键词搜索工作事项">
+                    <SearchIcon />
+                    <input
+                      type="search"
+                      value={workQuery}
+                      placeholder="搜索事项 / Bot…"
+                      data-work-search="true"
+                      onChange={event => {
+                        activity.current = Date.now()
+                        setWorkQuery(event.target.value)
+                      }}
+                    />
+                    {workQuery && (
+                      <button
+                        type="button"
+                        className="btn-ghost wi-search-clear"
+                        aria-label="清除搜索"
+                        onClick={() => setWorkQuery('')}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-secondary wi-refresh-btn"
+                    aria-label="手动刷新工作事项"
+                    data-work-refresh="true"
+                    disabled={offline || workRefreshing || workItemsMeta.refreshing}
+                    onClick={() => void refreshWorkItems()}
+                  >
+                    <RefreshIcon spinning={workRefreshing || workItemsMeta.refreshing} />
                   </button>
                   <button
                     type="button"
                     className="btn-secondary wi-briefing-btn standalone-btn"
                     data-briefing-btn="true"
-                    aria-pressed={briefingOpen}
                     onClick={() => {
                       activity.current = Date.now()
-                      setBriefingOpen(open => !open)
+                      setBriefingOpen(true)
                     }}
                   >
                     <BriefingIcon />
                     <span>工作简报</span>
+                    <span className="wi-btn-dot" aria-hidden="true">·</span>
+                    <span className="standalone-num" data-work-today-done={workItemsSummary.todayCompletedCount}>
+                      {workSynced ? workItemsSummary.todayCompletedCount : '—'}
+                    </span>
                     <span className="chev" aria-hidden="true">›</span>
                   </button>
-                </>
-              )}
-            </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="wall-nav-left">
+                  <div className="wall-tabs wall-title" role="tablist" aria-label="主视图切换">
+                    <button
+                      type="button"
+                      role="tab"
+                      className="wall-tab"
+                      data-stage-tab="bots"
+                      aria-selected={false}
+                      onClick={() => { activity.current = Date.now(); setStageView('bots') }}
+                    >
+                      <span>Bot 会话</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="wall-tab active"
+                      data-stage-tab="items"
+                      aria-selected={true}
+                      onClick={() => { activity.current = Date.now(); setStageView('items') }}
+                    >
+                      {workNeedsAttention && <i className="led needs wall-tab-dot" aria-hidden="true" />}
+                      <span>工作事项</span>
+                      <span className="wall-tab-badge">
+                        {workSynced ? workItemsSummary.openCount : '—'}
+                      </span>
+                    </button>
+                  </div>
+                  {workItemsMeta.errors.length > 0 ? (
+                    <span className="wi-err-pill" title={workItemsMeta.errors.join('；')} data-work-errors="true">
+                      <i className="led needs" aria-hidden="true" />
+                      <span>异常 {workItemsMeta.errors.length}</span>
+                    </span>
+                  ) : (workRefreshing || workItemsMeta.refreshing) ? (
+                    <span className="wi-sync-pill" data-work-sync="refreshing">同步中…</span>
+                  ) : !workSynced ? (
+                    <span className="wi-sync-pill" data-work-sync="pending">待同步</span>
+                  ) : null}
+                </div>
+                <div className="wall-nav-right">
+                  <label className="wi-search-box" aria-label="关键词搜索工作事项">
+                    <SearchIcon />
+                    <input
+                      type="search"
+                      value={workQuery}
+                      placeholder="搜索事项 / Bot…"
+                      data-work-search="true"
+                      onChange={event => {
+                        activity.current = Date.now()
+                        setWorkQuery(event.target.value)
+                      }}
+                    />
+                    {workQuery && (
+                      <button
+                        type="button"
+                        className="btn-ghost wi-search-clear"
+                        aria-label="清除搜索"
+                        onClick={() => setWorkQuery('')}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-secondary wi-refresh-btn"
+                    aria-label="手动刷新工作事项"
+                    data-work-refresh="true"
+                    disabled={offline || workRefreshing || workItemsMeta.refreshing}
+                    onClick={() => void refreshWorkItems()}
+                  >
+                    <RefreshIcon spinning={workRefreshing || workItemsMeta.refreshing} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary wi-briefing-btn standalone-btn"
+                    data-briefing-btn="true"
+                    onClick={() => {
+                      activity.current = Date.now()
+                      setBriefingOpen(true)
+                    }}
+                  >
+                    <BriefingIcon />
+                    <span>工作简报</span>
+                    <span className="wi-btn-dot" aria-hidden="true">·</span>
+                    <span className="standalone-num" data-work-today-done={workItemsSummary.todayCompletedCount}>
+                      {workSynced ? workItemsSummary.todayCompletedCount : '—'}
+                    </span>
+                    <span className="chev" aria-hidden="true">›</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -1143,12 +1338,13 @@ function App() {
         ) : (
           <WorkItemsStage
             workItems={workItems}
+            filteredItems={filteredWorkItems}
             summary={workItemsSummary}
             meta={workItemsMeta}
             orchestrations={orchestrationGoals}
             now={now}
-            level={workLevel}
-            activeScope={workScope}
+            level={effectiveWorkLevel}
+            activeScope={effectiveWorkScope}
             query={workQuery}
             briefingOpen={briefingOpen}
             briefingPeriod={briefingPeriod}
@@ -1164,18 +1360,6 @@ function App() {
               activity.current = Date.now()
               setWorkQuery('')
               setWorkLevel('overview')
-            }}
-            onCloseBriefing={() => {
-              activity.current = Date.now()
-              setBriefingOpen(false)
-            }}
-            onChangeBriefingPeriod={period => {
-              activity.current = Date.now()
-              setBriefingPeriod(period)
-            }}
-            onChangeBriefingDate={date => {
-              activity.current = Date.now()
-              setBriefingDate(date)
             }}
             onSelectItem={num => pick({ type: 'workItem', number: num })}
             onTogglePin={entry => void togglePin(entry)}

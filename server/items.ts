@@ -66,8 +66,15 @@ export function extractItemNumbersFromText(text: string): number[] {
   return [...found]
 }
 
-const BLOCKED_TEXT_RE = /(?:受阻|阻塞|失败|报错|异常|卡住|被拦截|blocked|escalat|failed)/i
+const BLOCKED_TEXT_ZH_RE = /(?<![无未没不非0零]\s*)(?:受阻|阻塞|卡住)/
+const BLOCKED_TEXT_EN_RE = /(?<!\b(?:not|no|0)\s+)\bblocked\b/i
 const VERIFY_TEXT_RE = /(?:待核|待验|核实|核对|验收|复核|待复核|回执待核|送\s*PR\s*评审|送评审|待评审|验活|待确认结果|verify|review)/i
+
+export function isBlockedWaitText(waitText: string): boolean {
+  const s = waitText.trim()
+  if (!s) return false
+  return BLOCKED_TEXT_ZH_RE.test(s) || BLOCKED_TEXT_EN_RE.test(s)
+}
 
 export function classifyWorkItemTags(input: {
   status: WorkItemStatus
@@ -101,7 +108,7 @@ export function classifyWorkItemTags(input: {
     }
   }
 
-  if (hasBlockedOrFailed || BLOCKED_TEXT_RE.test(waitText)) {
+  if (hasBlockedOrFailed || isBlockedWaitText(waitText)) {
     tags.push('blocked')
   }
 
