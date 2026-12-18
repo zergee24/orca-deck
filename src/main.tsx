@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createRoot } from 'react-dom/client'
 import { beijingPeriodRange, filterWorkItems, formatBeijingDate, summarizeWorkItems, type BriefingPeriod } from '../shared/briefing.ts'
 import { computeQuestionFingerprint, makeBody } from '../shared/decision.ts'
-import { compareSessions, deliveryText, emptySignalsSnapshot, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, workItemTagMeta, type Bot, type DeckMode, type DeckSignalView, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord } from '../shared/types.ts'
+import { compareSessions, deliveryText, emptySignalsSnapshot, emptyTelemetry, eventKey, STALL_THRESHOLD_MS, workItemTagMeta, type Bot, type ContextLensSnapshot, type ContextMatchCard, type DeckMode, type DeckSignalView, type Delivery, type Detail, type Item, type Light, type Quota, type QuotaBucket, type Session, type Snapshot, type Telemetry, type Window, type WorkItemRecord } from '../shared/types.ts'
+import {
+  ContextLensSlot, ContextLensView, LENS_PAUSED_KEY, LENS_PERM_DISMISSED_KEY,
+  P1_IDLE_RELEASE_MS, resolveRightRailArbitration, StandbyLensFooter, type RightRailSelection
+} from './context-lens.tsx'
 import { BriefingIcon, RefreshIcon, SearchIcon, WorkItemInspector, WorkItemsStage, type WorkBoardScope } from './items.tsx'
 import { FaultsInspector, formatSignalsNavSummary, SignalInspector, SignalsStage, signalStatusMeta } from './signals.tsx'
 import {
@@ -21,12 +25,7 @@ import './style.css'
 
 type Access = { paired: boolean; csrf: string; mode?: DeckMode }
 type StageView = 'bots' | 'items' | 'signals'
-type Selection =
-  | { type: 'item'; number: number }
-  | { type: 'workItem'; number: number }
-  | { type: 'bot'; id: string }
-  | { type: 'signal'; id: string }
-  | { type: 'quota' | 'auto' | 'standalone' | 'needs' | 'telemetry' | 'faults' }
+type Selection = RightRailSelection
 class ApiError extends Error {
   status: number; data: any
   constructor(status: number, data: any) { super(data.message ?? data.error ?? 'Mac 请求失败'); this.status = status; this.data = data }
@@ -242,6 +241,9 @@ function App() {
   const [now, setNow] = useState(Date.now())
   const [privacy, setPrivacy] = useState(() => stored('deck:privacy', false))
   const [selection, setSelection] = useState<Selection>()
+  const [lensPaused, setLensPaused] = useState(() => stored(LENS_PAUSED_KEY, false))
+  const [pinnedLens, setPinnedLens] = useState<ContextLensSnapshot | null>(null)
+  const [lensPermDismissed, setLensPermDismissed] = useState(() => stored(LENS_PERM_DISMISSED_KEY, false))
   const [stageView, setStageView] = useState<StageView>('bots')
   const [workLevel, setWorkLevel] = useState<'overview' | 'list'>('overview')
   const [workScope, setWorkScope] = useState<WorkBoardScope>('all_open')
@@ -608,11 +610,22 @@ function App() {
   }, [snapshot])
 
   useEffect(() => {
-    if (selection && !returnPaused.current && now - activity.current >= 45_000) setSelection(undefined)
+    if (selection && !returnPaused.current && now - activity.current >= P1_IDLE_RELEASE_MS) setSelection(undefined)
   }, [now, selection])
 
-  const selected = selection ?? (snapshot?.items[0] ? { type: 'item', number: snapshot.items[0].number } : { type: 'needs' })
-  const inspectorKey = JSON.stringify(selected)
+  const liveLens = snapshot?.contextLens
+  const rail = resolveRightRailArbitration({
+    privacy,
+    selection,
+    items: snapshot?.items ?? [],
+    liveLens,
+    pinnedLens,
+    lensPaused
+  })
+  const selected = rail.effectiveSelection
+  const inspectorKey = selected.type === 'lens'
+    ? `lens:${rail.activeLens?.sourceKind ?? ''}:${rail.activeLens?.matchedAt ?? 0}`
+    : JSON.stringify(selected)
   useEffect(() => { scroll.current?.scrollTo(0, 0) }, [inspectorKey])
 
   function flash(message: string) {
@@ -728,8 +741,10 @@ function App() {
     ? linkedSignalItem?.focus
     : selected.type === 'workItem'
       ? workItem?.focus
-      : item ? item.focus : sessions ? sessions.find(s => s.focus)?.focus
-        : items[0]?.focus ?? [...stand, ...bots.flatMap(b => b.sessions)].sort(compareSessions).find(s => s.focus)?.focus
+      : selected.type === 'lens'
+        ? rail.activeLens?.matches.find(m => m.focus)?.focus
+        : item ? item.focus : sessions ? sessions.find(s => s.focus)?.focus
+          : items[0]?.focus ?? [...stand, ...bots.flatMap(b => b.sessions)].sort(compareSessions).find(s => s.focus)?.focus
   const hasItems = Boolean(snapshot?.sources.items.at)
   const itemsFailed = Boolean(snapshot?.sources.items.failed)
   const needsKind: NeedsStatusKind = needsStatusKind(items.length, hasItems, itemsFailed)
@@ -762,6 +777,7 @@ function App() {
 
   const inspectorAccent = selected.type === 'bot' ? 'accent-sky'
     : selected.type === 'item' ? 'accent-needs'
+    : selected.type === 'lens' ? 'accent-lens'
     : selected.type === 'workItem' ? (workItem?.tags.includes('blocked') ? 'accent-low' : workItem?.status === 'needs-you' ? 'accent-needs' : 'accent-sky')
     : selected.type === 'signal' ? (signal?.effectiveStatus === 'error' ? 'accent-low' : signal?.effectiveStatus === 'warn' || signal?.effectiveStatus === 'stale' ? 'accent-needs' : 'accent-sky')
     : selected.type === 'faults' ? (faultSummary.total > 0 ? 'accent-low' : '')
@@ -770,6 +786,7 @@ function App() {
     : ''
   const inspectorEyebrow =
     selected.type === 'item' ? 'LIVE · 待拍板' :
+    selected.type === 'lens' ? 'LIVE · 第二大脑' :
     selected.type === 'workItem' ? `LIVE · 工作事项 #${selected.number}` :
     selected.type === 'bot' ? `LIVE · ${bot ? primaryText(botLights.get(bot.id)!) : 'Bot'}` :
     selected.type === 'signal' ? `LIVE · 态势 · ${signal ? signalStatusMeta[signal.effectiveStatus].label : '已移除'}` :
@@ -780,18 +797,54 @@ function App() {
     selected.type === 'telemetry' ? 'LIVE · 算力遥测' :
     'LIVE · 值守'
   const inspectorHeading =
-    item?.title ?? workItem?.title ?? bot?.name ?? signal?.title ?? ({
-      item: '事项状态已变化',
-      workItem: '事项状态已变化',
-      bot: 'Bot 暂不可用',
-      signal: '态势信号已移除',
-      faults: '故障总览',
-      auto: '自动化排程',
-      quota: '模型通道剩余额度',
-      standalone: '独立工作区',
-      telemetry: '全军团算力遥测',
-      needs: 'Mac · 值守'
-    }[selected.type])
+    item?.title ?? workItem?.title ?? bot?.name ?? signal?.title ?? (
+      selected.type === 'lens'
+        ? (rail.activeLens?.sourceApp ? `第二大脑 · ${rail.activeLens.sourceApp}` : '活体第二大脑')
+        : ({
+          item: '事项状态已变化',
+          workItem: '事项状态已变化',
+          bot: 'Bot 暂不可用',
+          signal: '态势信号已移除',
+          faults: '故障总览',
+          auto: '自动化排程',
+          quota: '模型通道剩余额度',
+          standalone: '独立工作区',
+          telemetry: '全军团算力遥测',
+          needs: 'Mac · 值守'
+        }[selected.type])
+    )
+  const toggleLensPin = () => {
+    activity.current = Date.now()
+    setPinnedLens(prev => prev ? null : (rail.activeLens ?? null))
+  }
+  const pauseLens = () => {
+    activity.current = Date.now()
+    setLensPaused(true)
+    store(LENS_PAUSED_KEY, true)
+    setPinnedLens(null)
+    if (selection?.type === 'lens') setSelection(undefined)
+  }
+  const resumeLens = () => {
+    activity.current = Date.now()
+    setLensPaused(false)
+    store(LENS_PAUSED_KEY, false)
+  }
+  const dismissLensPerm = () => {
+    activity.current = Date.now()
+    setLensPermDismissed(true)
+    store(LENS_PERM_DISMISSED_KEY, true)
+  }
+  const openLensSession = (card: ContextMatchCard) => {
+    activity.current = Date.now()
+    if (card.focus) {
+      void focus(card.focus)
+      return
+    }
+    if (card.botId) {
+      const targetBot = bots.find(b => b.id === card.botId)
+      if (targetBot) pick({ type: 'bot', id: targetBot.id }, targetBot.sessions)
+    }
+  }
   const signalMacLink = selected.type === 'signal' ? signal?.deepLink : undefined
   const macJumpEnabled = Boolean(!privacy && !offline && (signalMacLink || focusTarget))
   const handleMacJump = () => {
@@ -1462,12 +1515,12 @@ function App() {
       </section>
 
       {/* Module 5: Right Real-Time Inspector Panel */}
-      <aside className={`inspector ${inspectorAccent}`}>
+      <aside className={`inspector ${inspectorAccent}`} data-rail-priority={rail.priority}>
         <header className="inspector-top">
           <div className="inspector-head-main">
             <div className="inspector-eyebrow-row">
-              <span className={`eyebrow inspector-eyebrow ${item ? 'needs' : workItem ? (workItem.tags.includes('blocked') ? 'error' : workItem.status === 'needs-you' ? 'needs' : 'running') : signal ? signalStatusMeta[signal.effectiveStatus].tone : selected.type === 'faults' && faultSummary.total > 0 ? 'error' : botTone ?? ''}`}>
-                {(item || workItem || bot || signal || (selected.type === 'faults' && faultSummary.total > 0)) && <i className="led" />}
+              <span className={`eyebrow inspector-eyebrow ${item ? 'needs' : selected.type === 'lens' ? 'running' : workItem ? (workItem.tags.includes('blocked') ? 'error' : workItem.status === 'needs-you' ? 'needs' : 'running') : signal ? signalStatusMeta[signal.effectiveStatus].tone : selected.type === 'faults' && faultSummary.total > 0 ? 'error' : botTone ?? ''}`}>
+                {(item || workItem || bot || signal || selected.type === 'lens' || (selected.type === 'faults' && faultSummary.total > 0)) && <i className="led" />}
                 <span>{inspectorEyebrow}</span>
               </span>
               {bot && botErrorAcked && <span className="acked-error-badge" data-error-acked="true">已确认故障</span>}
@@ -1485,6 +1538,19 @@ function App() {
             切到 Mac ↗
           </button>
         </header>
+
+        {rail.showLensSlot && (
+          <ContextLensSlot
+            priority={rail.priority}
+            cueLens={rail.cueLens}
+            hasPendingItems={items.length > 0}
+            onOpenLens={() => pick({ type: 'lens' })}
+            onReleaseP1={() => {
+              activity.current = Date.now()
+              setSelection(undefined)
+            }}
+          />
+        )}
 
         {privacy ? (
           <div className="inspector-scroll" ref={scroll}>
@@ -1529,8 +1595,25 @@ function App() {
           />
         ) : (
           <div className="inspector-scroll" ref={scroll}>
-            <div className="inspector-view" key={inspectorKey}>
-              {sessions ? (
+            <div className={`inspector-view ${selected.type === 'lens' ? 'lens-fade' : ''}`} key={inspectorKey}>
+              {selected.type === 'lens' && rail.activeLens ? (
+                <ContextLensView
+                  lens={rail.activeLens}
+                  pinned={Boolean(pinnedLens)}
+                  canReturnToNeeds={items.length > 0}
+                  offline={offline}
+                  privacy={privacy}
+                  onTogglePin={toggleLensPin}
+                  onPause={pauseLens}
+                  onReturn={() => {
+                    activity.current = Date.now()
+                    setSelection(undefined)
+                  }}
+                  onOpenItem={num => pick(workItems.some(w => w.number === num) ? { type: 'workItem', number: num } : { type: 'item', number: num })}
+                  onOpenSignal={id => pick({ type: 'signal', id })}
+                  onOpenSession={openLensSession}
+                />
+              ) : sessions ? (
                 <SessionList sessions={sessions} now={now} onFocus={focus} errorAcked={botErrorAcked} />
               ) : selected.type === 'signal' ? (
                 <SignalInspector
@@ -1574,6 +1657,11 @@ function App() {
                   systemReduced={systemReducedMotion}
                   motionPref={motionPref}
                   onToggleMotion={toggleMotionPref}
+                  lensPaused={lensPaused}
+                  lensPermissionMissing={Boolean(liveLens?.permissionMissing)}
+                  lensPermDismissed={lensPermDismissed}
+                  onResumeLens={resumeLens}
+                  onDismissLensPerm={dismissLensPerm}
                 />
               )}
             </div>
@@ -1600,12 +1688,15 @@ function App() {
 
 function StandbyConsole({
   bots, botLights, quotas, deliveries, needsKind, now, onPickBot, onPickQuota,
-  systemReduced, motionPref, onToggleMotion
+  systemReduced, motionPref, onToggleMotion,
+  lensPaused, lensPermissionMissing, lensPermDismissed, onResumeLens, onDismissLensPerm
 }: {
   bots: Bot[]; botLights: Map<string, Light>; quotas: Quota[]; deliveries: Delivery[];
   needsKind: NeedsStatusKind; now: number;
   onPickBot: (bot: Bot) => void; onPickQuota: () => void;
   systemReduced: boolean; motionPref: MotionPref; onToggleMotion: () => void;
+  lensPaused: boolean; lensPermissionMissing: boolean; lensPermDismissed: boolean;
+  onResumeLens: () => void; onDismissLensPerm: () => void;
 }) {
   const [expanded, setExpanded] = useState(false)
   const runningEntries = bots
@@ -1751,6 +1842,14 @@ function StandbyConsole({
         <div className="standby-quiet">暂无近期处理回执</div>
       )}
     </section>
+
+    <StandbyLensFooter
+      paused={lensPaused}
+      permissionMissing={lensPermissionMissing}
+      permDismissed={lensPermDismissed}
+      onResume={onResumeLens}
+      onDismissPerm={onDismissLensPerm}
+    />
 
     <MotionPrefBar systemReduced={systemReduced} motionPref={motionPref} onToggle={onToggleMotion} />
   </div>

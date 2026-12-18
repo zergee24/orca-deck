@@ -1,9 +1,10 @@
 import { join } from 'node:path'
 import { summarizeWorkItems } from '../shared/briefing.ts'
-import { compareSessions, emptySignalsSnapshot, emptyTelemetry, eventKey, type Bot, type Decision, type Delivery, type Item, type Snapshot, type Source } from '../shared/types.ts'
+import { compareSessions, emptyContextLensSnapshot, emptySignalsSnapshot, emptyTelemetry, eventKey, type Bot, type ContextLensSnapshot, type Decision, type Delivery, type Item, type Snapshot, type Source } from '../shared/types.ts'
 import { makeBody, matches } from '../shared/decision.ts'
 import { AvatarStore, type AvatarFile } from './avatars.ts'
 import { envelope, Orca, type Run } from './cli.ts'
+import type { ContextLensEngine } from './context-lens.ts'
 import { readJson, saveJson } from './files.ts'
 import { aggregateWorkItems, parseTimestamp, type RawOrchestrationRun, type RawWorkEntry } from './items.ts'
 import { automationsFrom, detailFrom, itemFrom, objectId, quotasFrom, rawChat, rows, targetArgs, worktreesFrom, type Target } from './model.ts'
@@ -42,6 +43,7 @@ export class Deck {
   private readSidebarOrder: () => ReadonlyMap<string, number>
   private telemetry: TelemetrySampler
   private signals: SignalsEngine
+  private contextLens?: ContextLensEngine
   private lastTelemetryAt = 0
   private lastTelemetrySig = ''
   private lastAvatarRefresh = 0
@@ -80,7 +82,8 @@ export class Deck {
     workItemsSummary: summarizeWorkItems([]),
     workItemsMeta: { syncedAt: null, refreshing: false, errors: [], partial: false },
     orchestrationGoals: [],
-    signals: emptySignalsSnapshot()
+    signals: emptySignalsSnapshot(),
+    contextLens: emptyContextLensSnapshot()
   }
 
   constructor(
@@ -117,9 +120,16 @@ export class Deck {
     return this.avatars.get(botId)
   }
 
+  attachContextLens(engine: ContextLensEngine) {
+    this.contextLens = engine
+    this.snapshot.contextLens = engine.current()
+    this.contextLens.setClientsActive(this.connected)
+  }
+
   start() {
     this.refreshTelemetry(true)
     this.signals.start()
+    this.contextLens?.start()
     this.telemetryTimer = setInterval(() => this.refreshTelemetry(), 2_000)
     this.timer = setInterval(() => void this.tick(), 1000)
     void this.tick()
@@ -129,10 +139,16 @@ export class Deck {
     clearInterval(this.timer)
     clearInterval(this.telemetryTimer)
     this.signals.stop()
+    void this.contextLens?.stop()
   }
 
   syncSignals() {
     this.snapshot.signals = this.signals.current()
+    this.publish()
+  }
+
+  syncContextLens(next?: ContextLensSnapshot) {
+    this.snapshot.contextLens = next ?? this.contextLens?.current() ?? emptyContextLensSnapshot()
     this.publish()
   }
 
@@ -176,6 +192,7 @@ export class Deck {
     }
     this.connected = connected
     if (connected) this.lastTelemetryAt = 0
+    this.contextLens?.setClientsActive(connected)
   }
 
   requestRefresh(sources: readonly Source[] = ['worktrees', 'bots', 'items']) {

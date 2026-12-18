@@ -1,0 +1,674 @@
+{
+  "description": "Sanitized synthetic offline evaluation corpus for Context Lens zero-token matcher (30 samples: 15 positive, 15 negative traps)",
+  "corpus": {
+    "workItems": [
+      {
+        "id": "wi-12",
+        "uid": "wi-12",
+        "number": 12,
+        "version": 1,
+        "lastEventId": "e12",
+        "title": "声卡采样时钟漂移校准",
+        "botId": "bot-audio",
+        "botName": "音频助手",
+        "chatId": "c12",
+        "chatTitle": "声卡时钟校准",
+        "status": "in-progress",
+        "isOpen": true,
+        "stage": "压测验证",
+        "nextStep": "对比环形缓冲区抖动",
+        "doneMeans": "",
+        "description": "",
+        "closeNote": "",
+        "hasQuestion": false,
+        "hasDecisionChoices": false,
+        "questionText": "",
+        "links": [],
+        "tags": ["in_progress"],
+        "executions": [],
+        "stepProgress": null,
+        "failedCount": 0,
+        "blockedCount": 0,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760001000000,
+        "closedAt": null,
+        "staleOver24h": false,
+        "pinned": false
+      },
+      {
+        "id": "wi-402",
+        "uid": "wi-402",
+        "number": 402,
+        "version": 2,
+        "lastEventId": "e402",
+        "title": "重构实时流式推送心跳重连机制",
+        "botId": "bot-core",
+        "botName": "核心研发",
+        "chatId": "c402",
+        "chatTitle": "deck-core 流式推送",
+        "status": "in-progress",
+        "isOpen": true,
+        "stage": "代码评审",
+        "nextStep": "合并 PR #42",
+        "doneMeans": "",
+        "description": "修复 deck-core 断网重连时的重复事件问题",
+        "closeNote": "",
+        "hasQuestion": false,
+        "hasDecisionChoices": false,
+        "questionText": "",
+        "links": [
+          {
+            "kind": "pr",
+            "ref": "https://github.com/acme-lab/deck-core/pull/42",
+            "title": "deck-core PR #42 reconnect guard"
+          }
+        ],
+        "tags": ["in_progress"],
+        "executions": [],
+        "stepProgress": null,
+        "failedCount": 0,
+        "blockedCount": 0,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760002000000,
+        "closedAt": null,
+        "staleOver24h": false,
+        "pinned": false
+      },
+      {
+        "id": "wi-408",
+        "uid": "wi-408",
+        "number": 408,
+        "version": 1,
+        "lastEventId": "e408",
+        "title": "零停机数据库迁移演练手册",
+        "botId": "bot-sre",
+        "botName": "稳定性管家",
+        "chatId": "c408",
+        "chatTitle": "数据库迁移手册",
+        "status": "needs-you",
+        "isOpen": true,
+        "stage": "待确认切换窗口",
+        "nextStep": "审批演练清单",
+        "doneMeans": "",
+        "description": "",
+        "closeNote": "",
+        "hasQuestion": true,
+        "hasDecisionChoices": true,
+        "questionText": "确认演练窗口",
+        "links": [
+          {
+            "kind": "doc",
+            "ref": "https://docs.example.invalid/wiki/zero-downtime-migration-guide",
+            "title": "Zero Downtime Migration Guide"
+          }
+        ],
+        "tags": ["needs_confirm"],
+        "executions": [],
+        "stepProgress": null,
+        "failedCount": 0,
+        "blockedCount": 0,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760003000000,
+        "closedAt": null,
+        "staleOver24h": false,
+        "pinned": false
+      },
+      {
+        "id": "wi-415",
+        "uid": "wi-415",
+        "number": 415,
+        "version": 3,
+        "lastEventId": "e415",
+        "title": "订单对账管道幂等锁升级",
+        "botId": "bot-core",
+        "botName": "核心研发",
+        "chatId": "c415",
+        "chatTitle": "billing-worker 幂等锁",
+        "status": "in-progress",
+        "isOpen": true,
+        "stage": "MR 审核中",
+        "nextStep": "等待回归通过",
+        "doneMeans": "",
+        "description": "billing-worker !77 幂等锁",
+        "closeNote": "",
+        "hasQuestion": false,
+        "hasDecisionChoices": false,
+        "questionText": "",
+        "links": [
+          {
+            "kind": "mr",
+            "ref": "https://gitlab.example.invalid/platform/billing-worker/-/merge_requests/77",
+            "title": "billing-worker !77 idempotent lock"
+          }
+        ],
+        "tags": ["in_progress"],
+        "executions": [],
+        "stepProgress": null,
+        "failedCount": 0,
+        "blockedCount": 0,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760004000000,
+        "closedAt": null,
+        "staleOver24h": false,
+        "pinned": false
+      },
+      {
+        "id": "wi-420",
+        "uid": "wi-420",
+        "number": 420,
+        "version": 1,
+        "lastEventId": "e420",
+        "title": "边缘音频桥接采样率抖动排查",
+        "botId": "bot-audio",
+        "botName": "音频助手",
+        "chatId": "c420",
+        "chatTitle": "音频桥接抖动",
+        "status": "in-progress",
+        "isOpen": true,
+        "stage": "定位中",
+        "nextStep": "采集 48kHz 波形",
+        "doneMeans": "",
+        "description": "",
+        "closeNote": "",
+        "hasQuestion": false,
+        "hasDecisionChoices": false,
+        "questionText": "",
+        "links": [],
+        "tags": ["in_progress"],
+        "executions": [],
+        "stepProgress": null,
+        "failedCount": 0,
+        "blockedCount": 0,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760005000000,
+        "closedAt": null,
+        "staleOver24h": false,
+        "pinned": false
+      },
+      {
+        "id": "wi-425",
+        "uid": "wi-425",
+        "number": 425,
+        "version": 1,
+        "lastEventId": "e425",
+        "title": "ClickHouse Cold Storage Partition Compaction 方案",
+        "botId": "bot-data",
+        "botName": "数据引擎",
+        "chatId": "c425",
+        "chatTitle": "ClickHouse 冷热分层",
+        "status": "in-progress",
+        "isOpen": true,
+        "stage": "压测中",
+        "nextStep": "评估磁盘吞吐",
+        "doneMeans": "",
+        "description": "",
+        "closeNote": "",
+        "hasQuestion": false,
+        "hasDecisionChoices": false,
+        "questionText": "",
+        "links": [],
+        "tags": ["in_progress"],
+        "executions": [],
+        "stepProgress": null,
+        "failedCount": 0,
+        "blockedCount": 0,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760006000000,
+        "closedAt": null,
+        "staleOver24h": false,
+        "pinned": false
+      },
+      {
+        "id": "wi-431",
+        "uid": "wi-431",
+        "number": 431,
+        "version": 1,
+        "lastEventId": "e431",
+        "title": "灰度发布自动回滚演练清单",
+        "botId": "bot-sre",
+        "botName": "稳定性管家",
+        "chatId": "c431",
+        "chatTitle": "灰度回滚演练",
+        "status": "in-progress",
+        "isOpen": true,
+        "stage": "演练准备",
+        "nextStep": "确认回滚阈值",
+        "doneMeans": "",
+        "description": "",
+        "closeNote": "",
+        "hasQuestion": false,
+        "hasDecisionChoices": false,
+        "questionText": "",
+        "links": [],
+        "tags": ["in_progress"],
+        "executions": [],
+        "stepProgress": null,
+        "failedCount": 0,
+        "blockedCount": 0,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760007000000,
+        "closedAt": null,
+        "staleOver24h": false,
+        "pinned": false
+      },
+      {
+        "id": "wi-438",
+        "uid": "wi-438",
+        "number": 438,
+        "version": 1,
+        "lastEventId": "e438",
+        "title": "支付网关熔断降级压测报告",
+        "botId": "bot-core",
+        "botName": "核心研发",
+        "chatId": "c438",
+        "chatTitle": "支付网关熔断",
+        "status": "in-progress",
+        "isOpen": true,
+        "stage": "压测复盘",
+        "nextStep": "补充极端超时曲线",
+        "doneMeans": "",
+        "description": "",
+        "closeNote": "",
+        "hasQuestion": false,
+        "hasDecisionChoices": false,
+        "questionText": "",
+        "links": [],
+        "tags": ["in_progress"],
+        "executions": [],
+        "stepProgress": null,
+        "failedCount": 0,
+        "blockedCount": 0,
+        "createdAt": 1760000000000,
+        "updatedAt": 1760008000000,
+        "closedAt": null,
+        "staleOver24h": false,
+        "pinned": false
+      }
+    ],
+    "items": [],
+    "bots": [
+      {
+        "id": "bot-core",
+        "name": "核心研发",
+        "slot": 0,
+        "sessions": [
+          {
+            "key": "s-sync",
+            "title": "多端离线同步冲突解决协议实现",
+            "light": "running",
+            "unread": false,
+            "revision": "r1",
+            "focus": "term_sync"
+          },
+          {
+            "key": "s-vec",
+            "title": "向量检索重排召回率实验调优",
+            "light": "idle",
+            "unread": false,
+            "revision": "r2",
+            "focus": "term_vec"
+          }
+        ]
+      }
+    ],
+    "standalone": [],
+    "signals": [
+      {
+        "id": "edge-cluster-health",
+        "group": "集群",
+        "title": "边缘节点集群在线率",
+        "status": "warn",
+        "effectiveStatus": "warn",
+        "headline": "可用区 B 延迟升高",
+        "updatedAt": 1760008000000,
+        "staleAfterSec": 3600,
+        "effectiveStaleAfterSec": 3600,
+        "activeDays": "daily",
+        "priority": 90,
+        "metrics": [],
+        "alerts": [],
+        "deepLink": "https://monitor.example.invalid/dashboards/edge-cluster-health"
+      },
+      {
+        "id": "order-settlement-patrol",
+        "group": "巡检",
+        "title": "清结算定时核对巡检",
+        "status": "ok",
+        "effectiveStatus": "ok",
+        "headline": "今日清结算核对全量通过",
+        "updatedAt": 1760008000000,
+        "staleAfterSec": 72000,
+        "effectiveStaleAfterSec": 72000,
+        "activeDays": "daily",
+        "priority": 80,
+        "metrics": [],
+        "alerts": []
+      }
+    ],
+    "knowledge": [
+      {
+        "id": "node:101",
+        "title": "WebAudio RingBuffer 低延迟实践笔记",
+        "subtitle": "音频桥接与丢帧抑制总结",
+        "url": "https://engineering.example.invalid/articles/webaudio-ringbuffer-latency",
+        "keywords": ["webaudio", "ringbuffer", "低延迟"]
+      },
+      {
+        "id": "topic:12",
+        "title": "向量检索重排召回率",
+        "subtitle": "混合召回与交叉编码器评测",
+        "keywords": ["向量检索", "重排", "召回率", "bm25"]
+      },
+      {
+        "id": "node:205",
+        "title": "CRDT 多端离线同步冲突解决协议调研",
+        "subtitle": "状态合并与因果时钟对比",
+        "url": "https://research.example.invalid/notes/crdt-offline-sync",
+        "keywords": ["crdt", "离线同步", "冲突解决"]
+      }
+    ]
+  },
+  "samples": [
+    {
+      "id": "pos-01-pr-dual-query-strip",
+      "expectMatch": true,
+      "expectedIds": ["item:402"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Fix reconnect loop by dev · Pull Request #42 · acme-lab/deck-core - Google Chrome",
+        "url": "https://github.com/acme-lab/deck-core/pull/42?token=secret_pr_9981#discussion_r8812"
+      },
+      "forbiddenLeaks": ["secret_pr_9981", "discussion_r8812", "Fix reconnect loop by dev", "https://github.com/acme-lab/deck-core/pull/42"]
+    },
+    {
+      "id": "pos-02-mr-dual",
+      "expectMatch": true,
+      "expectedIds": ["item:415"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Upgrade idempotent lock (!77) · Merge requests · platform / billing-worker - Google Chrome",
+        "url": "https://gitlab.example.invalid/platform/billing-worker/-/merge_requests/77?view=diff#note_41"
+      },
+      "forbiddenLeaks": ["view=diff", "note_41", "Upgrade idempotent lock (!77)", "https://gitlab.example.invalid/platform/billing-worker"]
+    },
+    {
+      "id": "pos-03-url-exact",
+      "expectMatch": true,
+      "expectedIds": ["item:408"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Runbook Portal - Google Chrome",
+        "url": "https://docs.example.invalid/wiki/zero-downtime-migration-guide?from=copylink&sid=xyz77#sec2"
+      },
+      "forbiddenLeaks": ["copylink", "xyz77", "sec2", "Runbook Portal", "https://docs.example.invalid/wiki/zero-downtime-migration-guide"]
+    },
+    {
+      "id": "pos-04-url-prefix",
+      "expectMatch": true,
+      "expectedIds": ["item:408"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Rollback Checklist - Google Chrome",
+        "url": "https://docs.example.invalid/wiki/zero-downtime-migration-guide/rollback-steps?lang=zh"
+      },
+      "forbiddenLeaks": ["Rollback Checklist", "lang=zh", "rollback-steps"]
+    },
+    {
+      "id": "pos-05-orca-context-hash-anchor",
+      "expectMatch": true,
+      "expectedIds": ["item:402"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Orca Deck · 工作事项 #402 - Google Chrome",
+        "url": "http://localhost:3722/?tab=items#item-402"
+      },
+      "forbiddenLeaks": ["http://localhost:3722", "tab=items"]
+    },
+    {
+      "id": "pos-06-explicit-item-colon",
+      "expectMatch": true,
+      "expectedIds": ["item:415"],
+      "signal": {
+        "sourceKind": "lark-doc",
+        "windowTitle": "迭代追踪说明 item:415 - 飞书云文档",
+        "url": null
+      },
+      "forbiddenLeaks": ["迭代追踪说明 item:415"]
+    },
+    {
+      "id": "pos-07-chrome-zh-keywords",
+      "expectMatch": true,
+      "expectedIds": ["item:420"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "边缘音频桥接采样率抖动排查记录 - Notion - Google Chrome",
+        "url": "https://notes.example.invalid/audio/jitter-notes"
+      },
+      "forbiddenLeaks": ["jitter-notes", "Notion - Google Chrome"]
+    },
+    {
+      "id": "pos-08-chrome-en-compound-keywords",
+      "expectMatch": true,
+      "expectedIds": ["item:425"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "ClickHouse Cold Storage Partition Compaction Benchmark - Confluence - Google Chrome",
+        "url": "https://wiki.example.invalid/spaces/DATA/pages/99123"
+      },
+      "forbiddenLeaks": ["Benchmark - Confluence", "pages/99123"]
+    },
+    {
+      "id": "pos-09-signal-url-exact",
+      "expectMatch": true,
+      "expectedIds": ["signal:edge-cluster-health"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Observability Grafana - Google Chrome",
+        "url": "https://monitor.example.invalid/dashboards/edge-cluster-health?refresh=30s&orgId=1"
+      },
+      "forbiddenLeaks": ["refresh=30s", "orgId=1", "Observability Grafana", "https://monitor.example.invalid"]
+    },
+    {
+      "id": "pos-10-signal-zh-keywords",
+      "expectMatch": true,
+      "expectedIds": ["signal:order-settlement-patrol"],
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "清结算定时核对巡检看板 - Google Chrome",
+        "url": "https://ops.example.invalid/patrol/overview"
+      },
+      "forbiddenLeaks": ["https://ops.example.invalid", "巡检看板 - Google Chrome"]
+    },
+    {
+      "id": "pos-11-orca-chrome-knowledge-url",
+      "expectMatch": true,
+      "expectedIds": ["knowledge:node:101"],
+      "signal": {
+        "sourceKind": "orca-chrome",
+        "windowTitle": "WebAudio RingBuffer Deep Dive",
+        "url": "https://engineering.example.invalid/articles/webaudio-ringbuffer-latency?utm_source=rss"
+      },
+      "forbiddenLeaks": ["utm_source=rss", "WebAudio RingBuffer Deep Dive", "https://engineering.example.invalid"]
+    },
+    {
+      "id": "pos-12-orca-chrome-topic-session",
+      "expectMatch": true,
+      "expectedIds": ["knowledge:topic:12", "session:bot-core:s-vec"],
+      "signal": {
+        "sourceKind": "orca-chrome",
+        "windowTitle": "向量检索重排召回率评测基准",
+        "url": "https://papers.example.invalid/retrieval/rerank-eval"
+      },
+      "forbiddenLeaks": ["rerank-eval", "评测基准"]
+    },
+    {
+      "id": "pos-13-lark-doc-gray-release",
+      "expectMatch": true,
+      "expectedIds": ["item:431"],
+      "signal": {
+        "sourceKind": "lark-doc",
+        "windowTitle": "灰度发布自动回滚演练清单评审版 - 飞书云文档",
+        "url": null
+      },
+      "forbiddenLeaks": ["评审版 - 飞书云文档"]
+    },
+    {
+      "id": "pos-14-lark-doc-payment-circuit",
+      "expectMatch": true,
+      "expectedIds": ["item:438"],
+      "signal": {
+        "sourceKind": "lark-doc",
+        "windowTitle": "支付网关熔断降级压测报告（终稿） - 飞书文档",
+        "url": null
+      },
+      "forbiddenLeaks": ["（终稿） - 飞书文档"]
+    },
+    {
+      "id": "pos-15-lark-doc-offline-sync",
+      "expectMatch": true,
+      "expectedIds": ["session:bot-core:s-sync", "knowledge:node:205"],
+      "signal": {
+        "sourceKind": "lark-doc",
+        "windowTitle": "多端离线同步冲突解决协议草案 - Lark Docs",
+        "url": null
+      },
+      "forbiddenLeaks": ["草案 - Lark Docs"]
+    },
+    {
+      "id": "neg-01-github-issue-hash-12-trap",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Hydration warning on Safari · Issue #12 · facebook/react - Google Chrome",
+        "url": "https://github.com/facebook/react/issues/12"
+      }
+    },
+    {
+      "id": "neg-02-github-issue-hash-402-trap",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "SSR cache header missing · Issue #402 · vercel/next.js - Google Chrome",
+        "url": "https://github.com/vercel/next.js/issues/402"
+      }
+    },
+    {
+      "id": "neg-03-pr-wrong-repo-trap",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Update README · Pull Request #42 · other-org/random-repo - Google Chrome",
+        "url": "https://github.com/other-org/random-repo/pull/42"
+      }
+    },
+    {
+      "id": "neg-04-mr-wrong-repo-trap",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Fix typo (!77) · Merge requests · marketing / landing-page - Google Chrome",
+        "url": "https://gitlab.example.invalid/marketing/landing-page/-/merge_requests/77"
+      }
+    },
+    {
+      "id": "neg-05-chrome-incognito-trap",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "incognito": true,
+        "windowTitle": "灰度发布自动回滚演练清单 - Google Chrome (Incognito)",
+        "url": "https://docs.example.invalid/wiki/zero-downtime-migration-guide?token=incognito_secret"
+      }
+    },
+    {
+      "id": "neg-06-bare-root-domain",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "GitHub - Google Chrome",
+        "url": "https://github.com/"
+      }
+    },
+    {
+      "id": "neg-07-unrelated-news",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "2026 冬季相机镜头横评与样张对比 - Google Chrome",
+        "url": "https://photo.example.invalid/reviews/winter-lenses"
+      }
+    },
+    {
+      "id": "neg-08-single-generic-word-overlap",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "浏览器渲染性能优化入门教程 - Google Chrome",
+        "url": "https://blog.example.invalid/frontend-tips"
+      }
+    },
+    {
+      "id": "neg-09-generic-dashboard-settings",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Account Settings Overview - Dashboard - Google Chrome",
+        "url": "https://portal.example.invalid/settings/account"
+      }
+    },
+    {
+      "id": "neg-10-chrome-newtab",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "New Tab - Google Chrome",
+        "url": "chrome://newtab"
+      }
+    },
+    {
+      "id": "neg-11-query-token-trap",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "chrome",
+        "windowTitle": "Weather Forecast Weekly - Google Chrome",
+        "url": "https://weather.example.invalid/city?secret_token=LEAK_ME_999&item=402#hash_408"
+      }
+    },
+    {
+      "id": "neg-12-lark-main-window-zh",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "lark-doc",
+        "windowTitle": "飞书",
+        "url": null
+      }
+    },
+    {
+      "id": "neg-13-lark-main-window-en",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "lark-doc",
+        "windowTitle": "Lark",
+        "url": null
+      }
+    },
+    {
+      "id": "neg-14-lark-main-window-feishu",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "lark-doc",
+        "windowTitle": "Feishu",
+        "url": null
+      }
+    },
+    {
+      "id": "neg-15-lark-unrelated-doc",
+      "expectMatch": false,
+      "signal": {
+        "sourceKind": "lark-doc",
+        "windowTitle": "周五团建餐厅备选与交通路线 - 飞书云文档",
+        "url": null
+      }
+    }
+  ]
+}

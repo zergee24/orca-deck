@@ -308,6 +308,43 @@ export function emptySignalsSnapshot(): SignalsSnapshot {
     nextExpiryAt: null
   }
 }
+export type ContextSourceKind = 'chrome' | 'orca-chrome' | 'lark-doc'
+export type ContextSourceApp = 'Google Chrome' | 'Orca Chrome' | '飞书文档'
+export type ContextMatchKind = 'item' | 'session' | 'signal' | 'knowledge'
+export type ContextMatchCard = {
+  id: string
+  kind: ContextMatchKind
+  title: string
+  subtitle?: string
+  reason: string
+  score: number
+  itemNumber?: number
+  signalId?: string
+  botId?: string
+  focus?: string
+}
+export type ContextLensSnapshot = {
+  enabled: boolean
+  active: boolean
+  sourceApp: ContextSourceApp | null
+  sourceKind: ContextSourceKind | null
+  matchedAt: number | null
+  reason: string
+  matches: ContextMatchCard[]
+  permissionMissing: boolean
+}
+export function emptyContextLensSnapshot(enabled = true, permissionMissing = false): ContextLensSnapshot {
+  return {
+    enabled,
+    active: false,
+    sourceApp: null,
+    sourceKind: null,
+    matchedAt: null,
+    reason: '',
+    matches: [],
+    permissionMissing
+  }
+}
 export type Snapshot = {
   bots: Bot[]; standalone: Session[]; items: Item[]; automations: Automation[]; quota: Quota[];
   deliveries: Delivery[]; sources: Record<Source, Freshness>; idle: boolean;
@@ -319,6 +356,7 @@ export type Snapshot = {
   workItemsMeta?: WorkItemsMeta;
   orchestrationGoals?: OrchestrationGoal[];
   signals?: SignalsSnapshot;
+  contextLens?: ContextLensSnapshot;
 }
 export const stateText: Record<Light, string> = {
   needs: '待拍板', error: '故障', unread: '有更新', running: '运行中', waiting: '等待外部', idle: '空闲', unknown: '状态待核'

@@ -5,7 +5,7 @@ import {
 } from '../shared/activity.ts'
 import {
   lightOrder, STALL_THRESHOLD_MS, stateText,
-  type Answer, type Bot, type DeckSignalView, type Detail, type Item, type Light, type Quota, type Session, type SignalsSnapshot, type Telemetry, type Window
+  type Answer, type Bot, type ContextLensSnapshot, type DeckSignalView, type Detail, type Item, type Light, type Quota, type Session, type SignalsSnapshot, type Telemetry, type Window
 } from '../shared/types.ts'
 
 export {
@@ -383,4 +383,117 @@ export function stored<T>(key: string, fallback: T): T {
 }
 export function store(key: string, value: unknown) {
   try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* Private mode may deny persistence. */ }
+}
+
+export const LENS_PAUSED_KEY = 'deck:lens-paused'
+export const LENS_PERM_DISMISSED_KEY = 'deck:lens-perm-dismissed'
+export const P1_IDLE_RELEASE_MS = 3 * 60_000
+
+export type RightRailPriority = 'privacy' | 'P1' | 'P2' | 'P3' | 'P4'
+
+export type RightRailSelection =
+  | { type: 'item'; number: number }
+  | { type: 'workItem'; number: number }
+  | { type: 'bot'; id: string }
+  | { type: 'signal'; id: string }
+  | { type: 'lens' }
+  | { type: 'quota' | 'auto' | 'standalone' | 'needs' | 'telemetry' | 'faults' }
+
+export type RightRailArbitration = {
+  priority: RightRailPriority
+  effectiveSelection: RightRailSelection
+  showLensSlot: boolean
+  showLensCue: boolean
+  cueLens: ContextLensSnapshot | null
+  activeLens: ContextLensSnapshot | null
+}
+
+export function isLensPresent(lens: ContextLensSnapshot | null | undefined): lens is ContextLensSnapshot {
+  return Boolean(lens && lens.enabled && lens.active && lens.matches.length > 0)
+}
+
+export function resolveRightRailArbitration(input: {
+  privacy: boolean
+  selection: RightRailSelection | undefined
+  items: readonly Item[]
+  liveLens: ContextLensSnapshot | undefined
+  pinnedLens: ContextLensSnapshot | null
+  lensPaused: boolean
+}): RightRailArbitration {
+  const { privacy, selection, items, liveLens, pinnedLens, lensPaused } = input
+  const hasLive = !lensPaused && isLensPresent(liveLens)
+  const displayLens = !lensPaused
+    ? (isLensPresent(pinnedLens) ? pinnedLens : (hasLive ? liveLens! : null))
+    : null
+
+  if (privacy) {
+    const fallback: RightRailSelection = selection && selection.type !== 'lens'
+      ? selection
+      : (items[0] ? { type: 'item', number: items[0].number } : { type: 'needs' })
+    return {
+      priority: 'privacy',
+      effectiveSelection: fallback,
+      showLensSlot: false,
+      showLensCue: false,
+      cueLens: null,
+      activeLens: null
+    }
+  }
+
+  if (selection) {
+    if (selection.type === 'lens') {
+      if (displayLens) {
+        return {
+          priority: 'P1',
+          effectiveSelection: { type: 'lens' },
+          showLensSlot: false,
+          showLensCue: false,
+          cueLens: null,
+          activeLens: displayLens
+        }
+      }
+    } else {
+      const cueSource = hasLive ? liveLens! : (isLensPresent(pinnedLens) && !lensPaused ? pinnedLens : null)
+      return {
+        priority: 'P1',
+        effectiveSelection: selection,
+        showLensSlot: true,
+        showLensCue: Boolean(cueSource),
+        cueLens: cueSource,
+        activeLens: displayLens
+      }
+    }
+  }
+
+  if (items.length > 0) {
+    const cueSource = hasLive ? liveLens! : (isLensPresent(pinnedLens) && !lensPaused ? pinnedLens : null)
+    return {
+      priority: 'P2',
+      effectiveSelection: { type: 'item', number: items[0].number },
+      showLensSlot: true,
+      showLensCue: Boolean(cueSource),
+      cueLens: cueSource,
+      activeLens: displayLens
+    }
+  }
+
+  if (displayLens) {
+    return {
+      priority: 'P3',
+      effectiveSelection: { type: 'lens' },
+      showLensSlot: false,
+      showLensCue: false,
+      cueLens: null,
+      activeLens: displayLens
+    }
+  }
+
+  return {
+    priority: 'P4',
+    effectiveSelection: { type: 'needs' },
+    showLensSlot: false,
+    showLensCue: false,
+    cueLens: null,
+    activeLens: null
+  }
 }

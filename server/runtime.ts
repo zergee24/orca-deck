@@ -17,6 +17,7 @@ import {
   type ModeSource
 } from './config.ts'
 import { Deck } from './deck.ts'
+import { ContextLensEngine } from './context-lens.ts'
 import { checkDistFreshness, formatDistWarning, RUNTIME_DIST_SOURCE_ENTRIES } from './dist-check.ts'
 import { Web } from './http.ts'
 import { MicBridge } from './mic.ts'
@@ -33,6 +34,7 @@ export type StartDeckServerOptions = {
   orca?: Orca
   mic?: MicBridge
   signals?: SignalsEngine
+  contextLens?: ContextLensEngine
   networkInterfacesFn?: typeof networkInterfaces
   createAdbKeepalive?: (opts: { usbPort: number }) => KeepaliveController
   log?: (line: string) => void
@@ -52,6 +54,7 @@ export type DeckServerHandle = {
   access: Access
   deck: Deck
   mic: MicBridge
+  contextLens: ContextLensEngine
   web: Web
   stop: () => Promise<void>
 }
@@ -123,6 +126,22 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
   })
   deck = new Deck(options.orca ?? new Orca(), directory, () => web.broadcast(), undefined, undefined, undefined, signals)
   deck.snapshot.mode = mode
+  const contextLens = options.contextLens ?? new ContextLensEngine({
+    configDir: directory,
+    rootDir: options.rootDir ?? dirname(distDir),
+    env,
+    getCorpus: () => ({
+      workItems: deck.snapshot.workItems ?? [],
+      items: deck.snapshot.items,
+      bots: deck.snapshot.bots,
+      standalone: deck.snapshot.standalone,
+      signals: deck.snapshot.signals?.items ?? [],
+      knowledge: []
+    }),
+    onChange: next => deck.syncContextLens(next),
+    log
+  })
+  deck.attachContextLens(contextLens)
   const mic = options.mic ?? new MicBridge({
     configDir: directory,
     rootDir: options.rootDir ?? dirname(distDir),
@@ -253,6 +272,7 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     adbKeepalive?.stop()
     deck.stop()
     clearInterval(heartbeat)
+    await contextLens.stop()
     await mic.stop()
     const closes: Promise<void>[] = []
     for (const server of [lanServer, usbServer]) {
@@ -277,6 +297,7 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     access,
     deck,
     mic,
+    contextLens,
     web,
     stop
   }

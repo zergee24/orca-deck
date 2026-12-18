@@ -1862,6 +1862,7 @@ small { font-size: 13px; }
 }
 /* Spatial connection top accent bar (Sky for selected Bot, Amber for Item) */
 .inspector.accent-sky::before,
+.inspector.accent-lens::before,
 .inspector.accent-needs::before,
 .inspector.accent-low::before,
 .inspector.accent-warn::before,
@@ -1900,6 +1901,10 @@ small { font-size: 13px; }
 .inspector.accent-sky::before {
   background: linear-gradient(90deg, transparent, #7dd3fc 20%, #bae6fd 50%, #7dd3fc 80%, transparent);
   box-shadow: 0 0 12px rgba(125, 211, 252, .65);
+}
+.inspector.accent-lens::before {
+  background: linear-gradient(90deg, transparent, #38bdf8 18%, #818cf8 52%, #2dd4bf 82%, transparent);
+  box-shadow: 0 0 13px rgba(99, 102, 241, .58);
 }
 .inspector.accent-needs::before {
   background: linear-gradient(90deg, transparent, #fbbf24 20%, #fde68a 50%, #fbbf24 80%, transparent);
@@ -2005,6 +2010,346 @@ small { font-size: 13px; }
   align-content: start;
   gap: 12px;
   animation: inspector-fade-in 180ms ease-out both;
+}
+.inspector-view.lens-fade {
+  animation: context-lens-fade-in 180ms ease-out both;
+}
+
+/* Fixed-Height Reserved Slot for Context Lens Cue during P1 & P2 (Zero Vertical Shift) */
+.lens-slot {
+  flex: 0 0 48px;
+  height: 48px;
+  min-height: 48px;
+  max-height: 48px;
+  padding: 0 var(--inspector-pad-x);
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, .012);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.lens-slot-pill,
+.lens-slot-back {
+  width: 100%;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: opacity 150ms ease, color 150ms ease;
+}
+.lens-slot-pill {
+  color: #bae6fd;
+  animation: context-lens-fade-in 180ms ease-out both;
+}
+.lens-slot-pill:hover {
+  color: #e0f2fe;
+}
+.lens-slot-spark {
+  color: #818cf8;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.lens-slot-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.lens-slot-count {
+  flex-shrink: 0;
+  font: 700 11.5px/1 var(--mono);
+  padding: 3px 7px;
+  border-radius: 999px;
+  color: #e0f2fe;
+  background: rgba(99, 102, 241, .28);
+  border: 1px solid rgba(129, 140, 248, .42);
+}
+.lens-slot-chev {
+  flex-shrink: 0;
+  font-size: 16px;
+  color: #7dd3fc;
+}
+.lens-slot-back {
+  color: var(--text-2);
+}
+.lens-slot-back:hover {
+  color: var(--text-1);
+}
+.lens-slot-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-3);
+  opacity: .56;
+  user-select: none;
+}
+.lens-slot-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, .55);
+}
+
+/* Context Lens (P3 Live Second Brain View) */
+.context-lens-view {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.lens-head-card {
+  display: grid;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: var(--r-nested);
+  border: 1px solid rgba(129, 140, 248, .26);
+  background: linear-gradient(180deg, rgba(56, 189, 248, .08), rgba(99, 102, 241, .04)), rgba(8, 13, 24, .76);
+  box-shadow: var(--inner-hi);
+  min-width: 0;
+}
+.lens-head-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.lens-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: 680 12.5px/1.2 var(--mono);
+  letter-spacing: .02em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: #e0f2fe;
+  background: rgba(56, 189, 248, .15);
+  border: 1px solid rgba(56, 189, 248, .32);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lens-pinned-badge {
+  font: 680 11.5px/1 var(--mono);
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: #fde68a;
+  background: rgba(251, 191, 36, .16);
+  border: 1px solid rgba(251, 191, 36, .35);
+  flex-shrink: 0;
+}
+.lens-reason {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+  min-width: 0;
+}
+.lens-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lens-ctrl-btn {
+  min-height: 48px;
+  padding: 0 14px;
+  font-size: 13.5px;
+  font-weight: 620;
+  border-radius: var(--r-control);
+  flex: 1 1 auto;
+  justify-content: center;
+}
+.lens-ctrl-btn.active {
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, .42);
+  background: rgba(251, 191, 36, .14);
+}
+.lens-matches {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.lens-match-card {
+  width: 100%;
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--r-nested);
+  border: 1px solid var(--hairline);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .035), rgba(255, 255, 255, .01)), rgba(7, 11, 19, .78);
+  box-shadow: var(--inner-hi);
+  text-align: left;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.lens-match-card.interactive {
+  cursor: pointer;
+  min-height: 64px;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.lens-match-card.interactive:hover:not(:disabled) {
+  border-color: rgba(125, 211, 252, .38);
+  background: linear-gradient(180deg, rgba(56, 189, 248, .08), rgba(255, 255, 255, .015)), rgba(9, 15, 26, .88);
+}
+.lens-match-card.interactive:disabled {
+  opacity: .56;
+  cursor: default;
+}
+.lens-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.lens-kind-badge {
+  font: 700 11.5px/1 var(--mono);
+  padding: 3px 8px;
+  border-radius: var(--r-chip);
+  flex-shrink: 0;
+}
+.lens-kind-badge.tone-needs {
+  color: #fde68a;
+  background: rgba(251, 191, 36, .15);
+  border: 1px solid rgba(251, 191, 36, .34);
+}
+.lens-kind-badge.tone-running {
+  color: #bae6fd;
+  background: rgba(56, 189, 248, .15);
+  border: 1px solid rgba(56, 189, 248, .34);
+}
+.lens-kind-badge.tone-warn {
+  color: #fdba74;
+  background: rgba(249, 115, 22, .16);
+  border: 1px solid rgba(249, 115, 22, .36);
+}
+.lens-kind-badge.tone-knowledge {
+  color: #c7d2fe;
+  background: rgba(129, 140, 248, .18);
+  border: 1px solid rgba(129, 140, 248, .38);
+}
+.lens-reason-chip {
+  font-size: 12px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.lens-card-title {
+  font-size: 16px;
+  line-height: 1.35;
+  font-weight: 660;
+  color: var(--text-1);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.lens-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.lens-card-sub {
+  color: var(--text-3);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.lens-card-action {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: #7dd3fc;
+  flex-shrink: 0;
+}
+.lens-card-action.muted {
+  color: var(--text-3);
+}
+
+/* Standby Footer: Resume Lens & Restrained One-Time Permission Guidance */
+.lens-standby-footer {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.lens-resume-bar {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: var(--r-nested);
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, .025);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.lens-resume-bar:hover {
+  border-color: rgba(125, 211, 252, .34);
+  color: var(--text-1);
+}
+.lens-resume-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lens-resume-action {
+  font-weight: 650;
+  color: #7dd3fc;
+  flex-shrink: 0;
+}
+.lens-perm-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: var(--r-nested);
+  border: 1px solid rgba(148, 163, 184, .22);
+  background: rgba(15, 23, 42, .56);
+  min-width: 0;
+}
+.lens-perm-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.lens-perm-copy strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-1);
+}
+.lens-perm-copy small {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.lens-perm-copy code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+.lens-perm-dismiss {
+  flex-shrink: 0;
+  min-height: 40px;
+  padding: 0 10px;
+  font-size: 12.5px;
 }
 .inspector-scroll small { font-size: 14px; line-height: 1.45; }
 .empty-hint { padding: 8px 0; font-size: 15px; color: var(--text-3); }
@@ -3146,6 +3491,10 @@ textarea { min-height: 74px; resize: vertical; }
 @keyframes inspector-fade-in {
   from { opacity: .45; transform: translate3d(0, 4px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes context-lens-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* Deep-Sea Ultra-Calm Liquid Aurora & Serene Plasma Orb GPU Keyframes (Micro-Amplitude <= ±6%, Scale 0.98<->1.04) */
@@ -5320,6 +5669,11 @@ textarea { min-height: 74px; resize: vertical; }
   .auto-total { font-size: 12px; }
 
   .inspector-top { padding: 12px var(--inspector-pad-x) 10px; gap: 10px; }
+  .lens-slot { flex: 0 0 40px; height: 40px; min-height: 40px; max-height: 40px; }
+  .lens-slot-pill, .lens-slot-back { height: 40px; min-height: 40px; font-size: 12.5px; }
+  .lens-ctrl-btn { min-height: 40px; font-size: 12.5px; padding: 0 10px; }
+  .lens-card-title { font-size: 14.5px; }
+  .lens-resume-bar { min-height: 40px; font-size: 12.5px; }
   .inspector-head-main { gap: 4px; }
   .inspector-title { gap: 9px; }
   .inspector-title .bot-avatar { width: 34px; height: 34px; flex-basis: 34px; }
@@ -5635,6 +5989,15 @@ textarea { min-height: 74px; resize: vertical; }
 
   /* Y900 1m-Distance Right Inspector Typography & Concentric Rhythm */
   .inspector-top { padding: 20px var(--inspector-pad-x) 16px; gap: 14px; }
+  .lens-slot { flex: 0 0 48px; height: 48px; min-height: 48px; max-height: 48px; }
+  .lens-slot-pill, .lens-slot-back { height: 48px; min-height: 48px; font-size: 15px; }
+  .lens-source-chip { font-size: 13.5px; padding: 5px 11px; }
+  .lens-reason { font-size: 15.5px; }
+  .lens-ctrl-btn { min-height: 50px; font-size: 15px; }
+  .lens-match-card { padding: 14px 16px; gap: 8px; }
+  .lens-card-title { font-size: 18px; }
+  .lens-card-action { font-size: 14px; }
+  .lens-resume-bar { min-height: 50px; font-size: 15px; }
   .inspector-title { gap: 13px; }
   .inspector-title .bot-avatar { width: 52px; height: 52px; flex-basis: 52px; }
   .inspector-title .avatar-glyph { font-size: 20px; }

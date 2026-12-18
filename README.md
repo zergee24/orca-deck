@@ -1,9 +1,9 @@
 # ORCA DECK
 
-> 面向 macOS 的 **Orca** 多智能体副屏中控台（`v0.2.0`），支持 **ADB 平板副屏模式** 与 **本机浏览器模式** 双形态运行。  
+> 面向 macOS 的 **Orca** 多智能体副屏中控台（`v0.3.0`），支持 **ADB 平板副屏模式** 与 **本机浏览器模式** 双形态运行。  
 > **100% 本地运行 · 零云端上传 · 零硬编码密钥 · OLED 全黑低功耗设计**
 
-ORCA DECK 通过本机 Orca CLI、只读 SQLite 与本地增量日志遥测，将 Mac 上的多智能体工作态实时投影到桌面 Android 横屏平板或本机独立浏览器窗口，提供 Bot 会话灯墙、工作事项两级看板、北京时间工作简报、乐观锁待拍板答复、液态极光算力遥测、静默卡顿哨兵、实时工具微动作、模型额度监控与自动化任务倒计时，并支持一键唤屏切回 Mac 对应上下文。
+ORCA DECK 通过本机 Orca CLI、只读 SQLite、本地纯文件信号引擎、增量日志遥测与原生事件驱动上下文感知，将 Mac 上的多智能体工作态实时投影到桌面 Android 横屏平板或本机独立浏览器窗口，提供 `BOT | 事项 | 态势` 同级三主舞台、工作事项两级看板、北京时间工作简报、乐观锁待拍板答复、右侧栏活体第二大脑（Context Lens）、液态极光算力遥测、静默卡顿哨兵、实时工具微动作、模型额度监控与自动化任务倒计时，并支持一键唤屏切回 Mac 对应上下文。
 
 ---
 
@@ -18,7 +18,12 @@ ORCA DECK 通过本机 Orca CLI、只读 SQLite 与本地增量日志遥测，�
 
 ---
 
-## 核心特性（v0.2.0）
+## 核心特性（v0.3.0）
+
+- **`BOT | 事项 | 态势` 同级三主舞台与 Deck Signals 通用信号引擎（V0.3）**：
+  - 左侧主舞台等宽切换 **Bot 会话 / 工作事项 / 态势总览** 三视图；`态势` 视图纯本地监听 `~/.config/orca-deck/signals/*.json` 与预期清单 `signals.expected.json`，支持时钟主动超期降级、工作日放宽与 `POST /api/open-link` 安全唤起，坚持「太平静默、有事亮灯、防假绿」。
+- **右侧栏活体第二大脑 Context Lens（V0.3）**：
+  - 原生 Swift 事件驱动助手按需感知白名单工作窗口（Google Chrome / Orca Chrome / 飞书独立文档），经本机零 Token 脱敏引擎关联当前事项、会话、态势与知识图谱，并通过 P1–P4 优先级仲裁、3s 进入防抖、20s 最短驻留与 10s 离场宽限杜绝闪烁，原始标题与 URL 永不离开本机服务端内存。
 
 - **ADB / 本机浏览器双模式自由切换**：
   - 安装与配置阶段（`bash scripts/install-launchd.sh` 或 `npm run setup`）可选 `adb`（平板副屏）或 `browser`（纯本机浏览器），也可通过 `npm run manage -- mode [adb|browser]` 随时查看与切换；
@@ -192,7 +197,7 @@ ORCA DECK 严格遵循 4/8px 空间网格与同心圆角体系，针对三类常
 - **无活跃 `adb` 时安全自动拉起兜底**：仅当确认本机完全没有运行/监听中的 `adb` server 时（二次确认 + 并发锁 + 失败指数退避），自动拉起单一 `adb` 守护进程并恢复 `reverse`；端口优先顺序：`ORCA_DECK_ADB_PORT` → 本进程已记忆的外部 `adb` 端口 → 默认 `5037`；
 - **仅转发已授权实体设备**：自动跳过 `emulator-*`、离线及未授权设备，自动建立并恢复 `adb reverse tcp:3722 tcp:3722`；
 - **静默降级与稳健探测**：支持 `ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 及常见跨机安装路径；未安装 `adb` 时静默跳过，且不会把非 `ENOENT` 临时探测错误或外置卷瞬时离线误报为未安装；
-- 可选环境变量：`ORCA_DECK_MODE`、`ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`、`ORCA_DECK_CLAUDE_DIRS`。
+- 可选环境变量：`ORCA_DECK_MODE`、`ORCA_DECK_ADB_PATH`（兼容 `ORCA_DECK_ADB_BIN`）、`ORCA_DECK_ADB_PORT`、`ORCA_DECK_ADB_SERIAL`、`ORCA_DECK_LAN`、`ORCA_DECK_LAN_PORT`、`ORCA_DECK_USB_PORT`、`ORCA_DECK_DIR`、`ORCA_BIN`、`ORCA_DECK_PROFILE_STATE_DB`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`ORCA_DECK_CODEX_DIRS`、`ORCA_DECK_AGY_DIRS`、`ORCA_DECK_CLAUDE_DIRS`、`ORCA_DECK_SIGNALS_DIR`、`ORCA_DECK_SIGNALS_EXPECTED`、`ORCA_DECK_CONTEXT_LENS`、`ORCA_DECK_ORCA_CHROME_DIR`、`ORCA_DECK_CONTEXT_WATCHER_BIN`、`ORCA_DECK_SWIFTC`。
 - 手动单次建立或移除 USB 端口转发：
 
 ```sh
@@ -280,6 +285,36 @@ adb -s <DEVICE_SERIAL> reverse --remove tcp:3722
   }
 ]
 ```
+
+---
+
+## 活体第二大脑（Context Lens · V0.3）
+
+当你正在 Mac 上阅读 PR、排查文档或浏览知识图谱时，右侧栏会自动从本机 Orca 事项、会话、Deck Signals 态势与 Orca Chrome 知识图谱中检索高置信度关联卡片，做到「手边看什么、副屏就浮出对应记忆」，同时确保零打扰与严格隐私隔离：
+
+- **原生事件驱动、零第三方依赖**：由 `native/orca-deck-context-watcher.swift` 监听 `NSWorkspace` 焦点切换、AX 窗口标题变化与锁屏通知（首次按需通过 `swiftc -O` 自动编译缓存至 `~/.config/orca-deck/bin/`）；仅在有活跃客户端连接时运行，所有副屏断开后自动退出，零后台驻留。
+- **零 Token 本机脱敏匹配**：纯本地确定性规则匹配（规范化 URL、GitHub PR / GitLab MR、事项号、标题/关键词共现与只读 Orca Chrome SQLite），**零大模型 Token 消耗、零外网请求**。
+- **P1–P4 右栏仲裁与防闪烁状态机**：
+  - 优先级严格遵守 `P1（用户主动选中的详情 / 钉住）` > `P2（待拍板需要决策）` > `P3（Context Lens 活体第二大脑）` > `P4（Mac · 值守待命）`；有待拍板事项时仅在右栏顶部固定槽显示温和入口胶囊，绝不抢占当前待拍板表单；
+  - 内置 `3s` 进入防抖、同实体滞后防重刷、`20s` 最短驻留与 `10s` 离场宽限，并支持随时一键 **「钉住」** 或 **「暂停随动」**。
+
+### 隐私与安全边界
+
+1. **严格应用白名单**：仅响应三类工作窗口——Google Chrome、Orca Chrome（通用匹配 `orca-chrome` bundleId）与飞书独立文档窗口（自动过滤飞书主聊天窗口）；**绝不监听**微信、企业微信、Slack、终端、密码管理器及其他任何非白名单应用。
+2. **无痕与锁屏即清**：自动识别并忽略 Chrome 无痕（Incognito）窗口；检测到 macOS 锁屏（`com.apple.screenIsLocked`）瞬间立即清空全部匹配状态并停止感知。
+3. **原始上下文绝不离机、绝不外发**：原始窗口标题、完整 URL、Query 参数与 Hash 片段仅在服务端本机内存中用于匹配，**永不写入日志、永不经 SSE / HTTP 下发至平板或浏览器前端**；前端只收到脱敏后的来源应用名、匹配原因标签与已存在本机实体的关联摘要卡片。
+
+### 启用与权限指引
+
+- **默认启用 / 全局关闭**：Context Lens 默认随服务自动启用；如需彻底禁用（不编译也不启动原生助手），可在环境变量中设置：
+  ```sh
+  ORCA_DECK_CONTEXT_LENS=0
+  ```
+- **Orca Chrome（免权限开箱即用）**：无需任何系统辅助功能授权，自动只读探测本机 `~/Library/Application Support/orca-chrome`（可通过 `ORCA_DECK_ORCA_CHROME_DIR` 覆盖数据目录）。
+- **Google Chrome 与飞书独立文档（可选系统授权）**：
+  1. 在 macOS **「系统设置 → 隐私与安全性 → 辅助功能」** 中勾选运行 ORCA DECK 服务的宿主进程（如终端应用或 `node` 宿主），即可通过事件驱动实时感知窗口标题切换；
+  2. 如需获取 Google Chrome 当前标签页 URL 以提升 PR / 文档精准命中率，在系统首次弹窗提示时允许 **「自动化 → Google Chrome」**（仅在 Chrome 已处于前台时探测，绝不主动唤醒已关闭的浏览器）；
+  3. 未授予上述权限时系统自动安全降级，不影响其他全部功能（右栏底部仅显示可一键关闭的温和提示）。
 
 ---
 

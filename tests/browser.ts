@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { chromium } from 'playwright-core'
-import { emptySignalsSnapshot } from '../shared/types.ts'
+import { emptyContextLensSnapshot, emptySignalsSnapshot } from '../shared/types.ts'
 import { Access } from '../server/access.ts'
 import { Deck } from '../server/deck.ts'
 import { Web } from '../server/http.ts'
@@ -763,9 +763,9 @@ try {
   await page.getByText('投递被拒绝，可核对后重新确认').waitFor()
   await custom.fill('')
   await page.getByRole('button', { name: '已核对', exact: true }).click()
-  await advance(44_000)
+  await advance(178_000)
   assert.equal(await page.getByRole('heading', { name: '隔离测试事项' }).count(), 1)
-  await advance(2_000)
+  await advance(3_000)
   await page.getByRole('heading', { name: '回位后的默认事项' }).waitFor()
   await page.setViewportSize({ width: 1536, height: 1024 })
   await page.locator('.needs-tile', { hasText: '隔离测试事项' }).click()
@@ -974,6 +974,17 @@ try {
   await page.locator('.needs-panel').waitFor({ state: 'detached' })
   await page.locator('[data-needs-status="clear"]').waitFor()
   await page.locator('[data-wall-needs="clear"]').waitFor()
+  // Keep non-stalled running sessions fresh relative to fake browser clock after earlier 3-minute P1 release test
+  const fakeNow = await page.evaluate(() => Date.now())
+  for (const b of deck.snapshot.bots) {
+    for (const s of b.sessions) {
+      if (s.light === 'running' && !s.stalled) {
+        s.activityAt = fakeNow - 30_000
+        s.at = fakeNow - 30_000
+      }
+    }
+  }
+  web.broadcast()
   // Click top-bar needs KPI to verify Mac · 值守 3-section standby control center
   await page.locator('.kpi-needs').click()
   await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
@@ -1628,6 +1639,238 @@ try {
   assert.equal(sig1280.inspHOverflow, false)
   await page.locator('[data-stage-tab="bots"]').click()
   await page.locator('.bot-grid').waitFor()
+  await page.setViewportSize({ width: 1536, height: 1024 })
+
+  // =========================================================================
+  // V0.3 Step 2: Context Lens (P1–P4 arbitration, fixed-height slot 0px shift,
+  // pure opacity fade, pin/pause/resume, card navigation, privacy shield & permission hint)
+  // =========================================================================
+  const sampleLensChrome = {
+    enabled: true,
+    active: true,
+    sourceApp: 'Google Chrome' as const,
+    sourceKind: 'chrome' as const,
+    matchedAt: at + 5000,
+    reason: '关联 事项 / 态势 / 知识图谱 · PR/MR 双重命中',
+    permissionMissing: false,
+    matches: [
+      {
+        id: 'item:1701',
+        kind: 'item' as const,
+        title: '#1701 隔离测试事项',
+        subtitle: `${bot.name} · 待拍板`,
+        reason: 'PR/MR 双重命中',
+        score: 105,
+        itemNumber: 1701,
+        focus: listed.focus
+      },
+      {
+        id: 'signal:sig-error',
+        kind: 'signal' as const,
+        title: '线上核心链路定时巡检超长标题验证截断保护不溢出布局',
+        subtitle: '巡检 · 发现 2 个核心接口报错超长摘要验证',
+        reason: '态势关键词命中',
+        score: 88,
+        signalId: 'sig-error',
+        itemNumber: 1701
+      },
+      {
+        id: 'session:active:newest',
+        kind: 'session' as const,
+        title: 'newest',
+        subtitle: active.name,
+        reason: '会话主题相关',
+        score: 76,
+        botId: active.id,
+        focus: 'term_newest'
+      },
+      {
+        id: 'knowledge:node:101',
+        kind: 'knowledge' as const,
+        title: 'WebAudio RingBuffer 低延迟实践笔记',
+        subtitle: 'Orca Chrome 知识图谱已读',
+        reason: '知识图谱已读',
+        score: 98
+      }
+    ]
+  }
+
+  // 1) P2 Needs You protection: fixed-height slot MUST NOT shift pending question top coordinate by even 1px
+  deck.snapshot.items = [listed]
+  deck.snapshot.contextLens = emptyContextLensSnapshot()
+  web.broadcast()
+  await page.locator('[data-p1-release="true"]').click().catch(() => {})
+  await page.locator('.inspector[data-rail-priority="P2"]').waitFor()
+  await page.locator('.question h2').first().waitFor()
+  await page.evaluate(() => Promise.all(document.querySelector('.inspector-view')?.getAnimations().map(a => a.finished) ?? []))
+  const p2TopBefore = await page.evaluate(() => ({
+    slotHeight: document.querySelector('.lens-slot')!.getBoundingClientRect().height,
+    questionTop: document.querySelector('.question')!.getBoundingClientRect().top,
+    stickyTop: document.querySelector('.inspector-sticky .primary.amber')!.getBoundingClientRect().top
+  }))
+  assert.equal(Math.round(p2TopBefore.slotHeight), 48)
+
+  deck.snapshot.contextLens = sampleLensChrome
+  web.broadcast()
+  await page.locator('[data-lens-cue="true"]').waitFor()
+  const p2TopAfter = await page.evaluate(() => ({
+    priority: document.querySelector('.inspector')!.getAttribute('data-rail-priority'),
+    slotHeight: document.querySelector('.lens-slot')!.getBoundingClientRect().height,
+    questionTop: document.querySelector('.question')!.getBoundingClientRect().top,
+    stickyTop: document.querySelector('.inspector-sticky .primary.amber')!.getBoundingClientRect().top,
+    cueText: document.querySelector('[data-lens-cue="true"]')?.textContent?.trim() ?? ''
+  }))
+  assert.equal(p2TopAfter.priority, 'P2', 'Context Lens MUST NOT cover Needs You under P2')
+  assert.equal(Math.abs(p2TopAfter.questionTop - p2TopBefore.questionTop), 0, 'P2 fixed slot must cause 0.0px vertical shift to Needs You')
+  assert.equal(Math.abs(p2TopAfter.stickyTop - p2TopBefore.stickyTop), 0, 'P2 fixed slot must cause 0.0px vertical shift to sticky action bar')
+  assert.match(p2TopAfter.cueText, /感知到 Google Chrome/)
+
+  // Clicking cue enters Lens with return-to-needs button, and returning restores P2
+  await page.locator('[data-lens-cue="true"]').click()
+  await page.locator('[data-context-lens="active"]').waitFor()
+  await page.locator('[data-lens-return="true"]').click()
+  await page.locator('.inspector[data-rail-priority="P2"]').waitFor()
+
+  // 2) Clear Needs You -> P3 Live Second Brain takes over smoothly with pure opacity animation (<= 200ms)
+  deck.snapshot.items = []
+  web.broadcast()
+  await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
+  await page.locator('[data-context-lens="active"]').waitFor()
+  const p3Check = await page.evaluate(() => {
+    const view = document.querySelector('.inspector-view.lens-fade')!
+    const style = getComputedStyle(view)
+    const html = document.documentElement
+    const deckEl = document.querySelector('.deck')!
+    const inspScroll = document.querySelector('.inspector-scroll')!
+    return {
+      animName: style.animationName,
+      animDurSec: parseFloat(style.animationDuration),
+      eyebrow: document.querySelector('.inspector-eyebrow')?.textContent?.trim(),
+      doc: [html.scrollWidth, html.scrollHeight],
+      deck: [deckEl.scrollWidth, deckEl.scrollHeight],
+      inspHOverflow: inspScroll.scrollWidth > inspScroll.clientWidth + 1
+    }
+  })
+  assert.equal(p3Check.animName, 'context-lens-fade-in')
+  assert(p3Check.animDurSec <= 0.21, `Context Lens fade duration ${p3Check.animDurSec}s exceeded 200ms`)
+  assert.equal(p3Check.eyebrow, 'LIVE · 第二大脑')
+  assert.deepEqual(p3Check.doc, [1536, 1024])
+  assert.deepEqual(p3Check.deck, [1536, 1024])
+  assert.equal(p3Check.inspHOverflow, false)
+
+  // Verify 3-Tab alignment & Y900 4 vertical lines still 0.0px with Context Lens active
+  const y900LensGrid = await page.evaluate(() => {
+    const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect()
+    const brand = rect('.identity')
+    const kpi = rect('.kpi-capsule')
+    const quota = rect('.quota-mini')
+    const inspector = rect('.inspector')
+    const clock = rect('.clock')
+    const botTop = rect('.bot-grid').top
+    return {
+      v1: brand.left,
+      v2: kpi.right,
+      v3: inspector.left,
+      v4: inspector.right,
+      quotaDelta: Math.abs(quota.left - inspector.left),
+      clockDelta: Math.abs(clock.right - inspector.right),
+      botTop
+    }
+  })
+  assert.equal(y900LensGrid.quotaDelta, 0)
+  assert.equal(y900LensGrid.clockDelta, 0)
+  assert(Math.abs(y900LensGrid.v1 - 24) <= 0.5 && Math.abs(y900LensGrid.v4 - 1512) <= 0.5)
+
+  // Optional 1536×1024 Context Lens preview screenshot capture when requested via env
+  if (process.env.SAVE_CONTEXT_LENS_PREVIEW_PATH) {
+    await page.screenshot({ path: process.env.SAVE_CONTEXT_LENS_PREVIEW_PATH })
+  }
+
+  // 3) Pin (`钉住`) locks current Lens against context switches and clears until unpinned
+  await page.locator('[data-lens-pin="true"]').click()
+  await page.locator('[data-lens-pinned-badge="true"]').waitFor()
+  deck.snapshot.contextLens = emptyContextLensSnapshot()
+  web.broadcast()
+  await advance(1_000)
+  assert.equal(await page.locator('[data-lens-source-app="Google Chrome"]').count(), 1, 'pinned lens must stay locked')
+  await page.locator('[data-lens-pin="true"]').click()
+  await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
+
+  // 4) Restore live Lens & verify card navigation (Signal + Item)
+  deck.snapshot.contextLens = sampleLensChrome
+  web.broadcast()
+  await page.locator('[data-context-lens="active"]').waitFor()
+  await page.locator('[data-lens-match="signal:sig-error"]').click()
+  await page.locator('[data-signal-inspector="sig-error"]').waitFor()
+  assert.equal(await page.locator('.inspector').getAttribute('data-rail-priority'), 'P1')
+
+  // 5) P1 fixed-height slot (0px shift) + 3-minute idle auto-release back to P3
+  await card(active.name).click()
+  await page.locator('.session-row').first().waitFor()
+  await page.evaluate(() => Promise.all(document.querySelector('.inspector-view')?.getAnimations().map(a => a.finished) ?? []))
+  const p1Before = await page.evaluate(() => document.querySelector('.session-row')!.getBoundingClientRect().top)
+  deck.snapshot.contextLens = emptyContextLensSnapshot()
+  web.broadcast()
+  await page.locator('[data-p1-release="true"]').waitFor()
+  const p1Mid = await page.evaluate(() => document.querySelector('.session-row')!.getBoundingClientRect().top)
+  deck.snapshot.contextLens = sampleLensChrome
+  web.broadcast()
+  await page.locator('[data-lens-cue="true"]').waitFor()
+  const p1After = await page.evaluate(() => document.querySelector('.session-row')!.getBoundingClientRect().top)
+  assert.equal(Math.abs(p1Mid - p1Before), 0, 'P1 fixed slot must cause 0.0px vertical shift')
+  assert.equal(Math.abs(p1After - p1Before), 0, 'P1 fixed slot cue arrival must cause 0.0px vertical shift')
+
+  await advance(178_000)
+  assert.equal(await page.locator('.inspector').getAttribute('data-rail-priority'), 'P1', 'P1 must hold before 3min idle')
+  await advance(3_000)
+  await page.locator('.inspector[data-rail-priority="P3"]').waitFor()
+  await page.locator('[data-context-lens="active"]').waitFor()
+
+  // 6) Privacy mode hides Context Lens cards & cues immediately
+  await page.getByRole('button', { name: '隐私' }).click()
+  await page.locator('.privacy-shield').waitFor()
+  assert.equal(await page.locator('[data-context-lens="active"]').count(), 0)
+  assert.equal(await page.locator('[data-lens-cue="true"]').count(), 0)
+  await page.getByRole('button', { name: '隐私' }).click()
+  await page.locator('[data-context-lens="active"]').waitFor()
+
+  // 7) Pause (`暂停随动`), Permission Guidance dismiss, and Resume (`恢复随动`)
+  await page.locator('[data-lens-pause="true"]').click()
+  await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
+  assert.equal(await page.evaluate(() => localStorage.getItem('deck:lens-paused')), 'true')
+  deck.snapshot.contextLens = { ...sampleLensChrome, active: false, matches: [], permissionMissing: true }
+  web.broadcast()
+  await page.locator('[data-lens-permission-hint="true"]').waitFor()
+  await page.locator('[data-lens-perm-dismiss="true"]').click()
+  await page.locator('[data-lens-permission-hint="true"]').waitFor({ state: 'detached' })
+
+  deck.snapshot.contextLens = sampleLensChrome
+  web.broadcast()
+  await page.locator('[data-lens-resume="true"]').click()
+  await page.locator('[data-context-lens="active"]').waitFor()
+
+  // 8) Zero overflow on 1280×800, 1143×686, 1000×600 with Context Lens active
+  for (const [w, h] of [[1280, 800], [1143, 686], [1000, 600]] as const) {
+    await page.setViewportSize({ width: w, height: h })
+    const lensViewportCheck = await page.evaluate(() => {
+      const html = document.documentElement
+      const deckEl = document.querySelector('.deck')!
+      const scrollEl = document.querySelector('.inspector-scroll')!
+      return {
+        doc: [html.scrollWidth, html.scrollHeight],
+        deck: [deckEl.scrollWidth, deckEl.scrollHeight],
+        inspHOverflow: scrollEl.scrollWidth > scrollEl.clientWidth + 1
+      }
+    })
+    assert.deepEqual(lensViewportCheck.doc, [w, h], `${w}x${h} context lens doc overflow`)
+    assert.deepEqual(lensViewportCheck.deck, [w, h], `${w}x${h} context lens deck overflow`)
+    assert.equal(lensViewportCheck.inspHOverflow, false, `${w}x${h} context lens horizontal overflow`)
+  }
+
+  // Clean up Context Lens before existing compact viewport regression
+  deck.snapshot.contextLens = emptyContextLensSnapshot()
+  web.broadcast()
+  await page.getByRole('heading', { name: 'Mac · 值守' }).waitFor()
   await page.setViewportSize({ width: 1536, height: 1024 })
 
   // Compact landscape verification for iPlay 40 (1143×686 @ 280dpi & 1000×600 @ 320dpi)
