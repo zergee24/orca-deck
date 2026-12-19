@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
+import { get } from 'node:http'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
+import { promisify } from 'node:util'
 import { createRelay } from '../relay/index.ts'
 import { channel, clientProof, derive, hello, hostProof, importKeys, ephemeral, nonce, sign, type Device, type Frame, type Pair } from '../shared/relay.ts'
 import { fixture, until } from './relay-fixture.ts'
@@ -88,6 +93,34 @@ async function connect(f: Fixture, device: Device, alter?: (frame: Frame) => voi
   return { ...link, tunnel, sent, receive }
 }
 
+test('Relay serves only the exact service worker path with strict headers', async t => {
+  const relay = createRelay(randomUUID(), 'public')
+  t.after(relay.stop)
+  relay.server.listen(0, '127.0.0.1')
+  await once(relay.server, 'listening')
+  const port = (relay.server.address() as AddressInfo).port
+  const origin = 'http://127.0.0.1:' + port
+  const sw = await fetch(origin + '/sw.js')
+  assert.equal(sw.status, 200)
+  assert.equal(sw.headers.get('content-type'), 'text/javascript; charset=utf-8')
+  assert.equal(sw.headers.get('cache-control'), 'no-store')
+  assert.equal(sw.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(sw.headers.get('referrer-policy'), 'no-referrer')
+  assert.match(sw.headers.get('content-security-policy')!, /worker-src 'self' blob:;/)
+  assert.match(sw.headers.get('content-security-policy')!, /frame-ancestors 'none'/)
+  assert.match(sw.headers.get('permissions-policy')!, /camera=\(\)/)
+  assert.equal(await sw.text(), readFileSync('public/sw.js', 'utf8'))
+  for (const path of ['/sw.js?', '/sw.js?v=8', '/sw.js/', '/sw.js.map', '/other.js', '/ws/host']) {
+    // Send the raw target, including a trailing empty query.
+    const [response] = await once(get({ hostname: '127.0.0.1', port, path }), 'response')
+    response.resume()
+    assert.equal(response.statusCode, 404, path)
+  }
+  for (const method of ['HEAD', 'POST']) {
+    assert.equal((await fetch(origin + '/sw.js', { method })).status, 405)
+  }
+})
+
 test('Relay health, route allowlist, host HMAC, latest host, deck isolation, capacity and frame cap', async t => {
   assert.throws(() => createRelay(''), /required/)
   const f = await fixture()
@@ -126,6 +159,30 @@ test('Relay health, route allowlist, host HMAC, latest host, deck isolation, cap
   assert.equal((await f.admin('status')).online, true)
   h.ws.close()
   await Promise.all(clients.map(c => c.closed()))
+})
+
+test('Relay pair validates minutes in the CLI and milliseconds on the admin socket', async t => {
+  const f = await fixture()
+  t.after(f.stop)
+  for (const ttl of [60_000, 1_800_000]) {
+    const start = Date.now()
+    const { expiresAt } = await f.admin('pair ' + ttl)
+    assert(expiresAt >= start + ttl && expiresAt <= Date.now() + ttl)
+  }
+  for (const arg of ['59999', '1800001', '1860000', '30m', 'NaN', '6e4', '60000.5', '60000 extra']) {
+    const result = await f.admin('pair ' + arg)
+    assert(result.error && !result.url && !result.expiresAt, arg)
+  }
+
+  const cli = (...args: string[]) => promisify(execFile)(process.execPath, ['server/manage.ts', 'relay', 'pair', ...args], {
+    env: { ...process.env, ORCA_DECK_DIR: f.dir }, encoding: 'utf8'
+  })
+  assert((await cli()).stdout.includes('五分钟内单次有效'))
+  assert((await cli('--ttl', '30m')).stdout.includes('30分钟内单次有效'))
+  for (const args of [['--ttl'], ['--ttl', '31m'], ['--ttl', '0m'], ['--ttl', '1.5m'], ['--ttl', '30'],
+    ['--ttl', '1m', '--ttl', '2m'], ['--other', '1m'], ['60000']]) {
+    await assert.rejects(cli(...args), /relay pair \[--ttl/)
+  }
 })
 
 test('Relay single use, encrypted cold data, no Mac shell, per-session replay, modified byte, revoke and off', async t => {

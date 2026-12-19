@@ -405,7 +405,7 @@ npm run manage -- relay status
 npm run manage -- relay pair
 ```
 
-等到 `online` 为真，用平板或手机浏览器扫描终端二维码（生成二维码需要系统 Swift 工具链）。链接仅五分钟内有效，重新生成会使上一个码失效。请勿录屏或分享。浏览器进入后清除地址栏片段，顶栏显示 **RELAY · E2EE** 即已认证。可将该站点添加到主屏幕。
+等到 `online` 为真，用平板或手机浏览器扫描终端二维码（生成二维码需要系统 Swift 工具链）。配对链接默认 5 分钟内单次有效，可用 `npm run manage -- relay pair --ttl 30m` 指定有效期（1 至 30 整分钟）。重新生成会使上一个码失效。请勿录屏或分享。浏览器进入后清除地址栏片段，顶栏显示 **RELAY · E2EE** 即已认证。可将该站点添加到主屏幕。
 
 - `npm run manage -- relay devices` 列出授权设备。按配对时间和 ID 核对后，用 `npm run manage -- relay revoke <id>` 撤销。
 - `npm run manage -- relay off` 关闭出站连接并撤销全部远程设备，保留站点设置和钥匙串条目。需要恢复时重新 setup、pair。离线设备需等下次连接到该 Mac 才能接收撤销通知，也可手动清除站点存储。

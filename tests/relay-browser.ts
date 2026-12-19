@@ -56,6 +56,117 @@ async function layout(page: Page, grid = false) {
   assert.equal(await page.locator('.lens-slot, .lens-perm-banner, .lens-resume-bar, .mac-jump, .row-jump').count(), 0)
 }
 
+async function checkShell(page: Page) {
+  await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
+  const shell = await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration('/')
+    const names = await caches.keys()
+    const requests = (await Promise.all(names.map(async name => (await caches.open(name)).keys()))).flat()
+    return {
+      active: registration?.active?.state === 'activated' && registration.active.scriptURL === location.origin + '/sw.js',
+      names, installed: ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'].every(
+        path => requests.some(r => r.url === location.origin + path)),
+      staticOnly: requests.every(r => {
+        const { pathname } = new URL(r.url)
+        return r.method === 'GET' && r.url === location.origin + pathname &&
+          /^\/(?:|index\.html|manifest\.webmanifest|icon-(192|512)\.png|assets\/[\w-]+\.(js|css))$/.test(pathname)
+      })
+    }
+  })
+  assert.deepEqual(shell, { active: true, names: ['orca-deck-shell-v8'], installed: true, staticOnly: true })
+}
+
+async function mobileFullscreen(page: Page) {
+  const toggle = page.locator('.top-side .full-toggle')
+  const state = async (active: boolean) => {
+    await page.getByRole('button', { name: active ? '退出全屏' : '全屏', exact: true, pressed: active }).waitFor()
+  }
+  await state(false)
+  for (const width of [320, 760, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    const fits = await page.locator('.top').evaluate(top => {
+      const bar = top.getBoundingClientRect()
+      const controls = ['.identity', '.kpi-needs', '.mic-capsule', '[aria-label="隐私"]', '.full-toggle']
+        .map(selector => top.querySelector(selector)!.getBoundingClientRect())
+      return controls.every((r, i) =>
+        r.width >= 44 && (i === 0 || r.height >= 44) && r.left >= bar.left && r.right <= bar.right &&
+        (!i || r.left >= controls[i - 1].right) && Math.abs(r.top + r.height / 2 - controls[0].top - controls[0].height / 2) < 1
+      ) && top.scrollWidth <= top.clientWidth && document.documentElement.scrollWidth <= innerWidth &&
+        top.querySelector('.identity')!.scrollWidth <= top.querySelector('.identity')!.clientWidth
+    })
+    assert(fits, 'Single-row mobile header with 44px controls at ' + width)
+  }
+  // Real Chromium APIs on a touch viewport.
+  await toggle.tap()
+  await state(true)
+  assert(await page.evaluate(() => document.fullscreenElement === document.documentElement))
+  await toggle.tap()
+  await state(false)
+  assert(await page.evaluate(() => document.fullscreenElement === null))
+
+  // Simulated Safari prefix, including void returns and event-driven state.
+  await page.evaluate(() => {
+    const change = (element: Element | null) => {
+      Reflect.set(document, 'webkitFullscreenElement', element)
+      document.dispatchEvent(new Event('webkitfullscreenchange'))
+    }
+    Object.defineProperty(document, 'fullscreenEnabled', { value: false, configurable: true })
+    Object.defineProperty(document.documentElement, 'requestFullscreen', { value: undefined, configurable: true })
+    Object.defineProperty(document, 'exitFullscreen', { value: undefined, configurable: true })
+    Object.defineProperty(document, 'webkitFullscreenElement', { value: null, writable: true, configurable: true })
+    Object.defineProperty(document, 'webkitFullscreenEnabled', { value: true, configurable: true })
+    Reflect.set(document.documentElement, 'webkitRequestFullscreen', () => change(document.documentElement))
+    Reflect.set(document, 'webkitExitFullscreen', () => change(null))
+  })
+  await toggle.tap()
+  await state(true)
+  await toggle.tap()
+  await state(false)
+
+  const hint = page.locator('.toast[role="status"]').filter({ hasText: /分享菜单.*添加到主屏幕/ })
+  await page.evaluate(() => {
+    // Chromium also inherits prefixed methods. Shadow both APIs for the unsupported case.
+    Reflect.set(document.documentElement, 'webkitRequestFullscreen', undefined)
+    Reflect.set(document, 'webkitExitFullscreen', undefined)
+    Object.defineProperty(document, 'webkitFullscreenEnabled', { value: false, configurable: true })
+  })
+  await toggle.tap()
+  await hint.waitFor()
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'standalone', { value: true, configurable: true })
+  })
+  await toggle.tap()
+  await page.getByText('当前已全屏', { exact: true }).waitFor()
+  await page.evaluate(() => {
+    Reflect.deleteProperty(navigator, 'standalone')
+    Reflect.deleteProperty(document, 'fullscreenEnabled')
+    Reflect.deleteProperty(document, 'exitFullscreen')
+    Object.defineProperty(document.documentElement, 'requestFullscreen', {
+      configurable: true, value: () => Promise.reject(new DOMException('Denied', 'NotAllowedError'))
+    })
+  })
+  await toggle.tap()
+  await hint.waitFor()
+  await state(false)
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document.documentElement, 'requestFullscreen')
+    Reflect.deleteProperty(document.documentElement, 'webkitRequestFullscreen')
+    Reflect.deleteProperty(document, 'webkitExitFullscreen')
+    Reflect.deleteProperty(document, 'webkitFullscreenEnabled')
+    Reflect.deleteProperty(document, 'webkitFullscreenElement')
+    const match = window.matchMedia.bind(window)
+    window.matchMedia = query => match(query === '(display-mode: standalone)' ? 'all' : query)
+    Reflect.set(window, 'restoreMedia', () => { window.matchMedia = match })
+  })
+  await toggle.tap()
+  await page.getByText('当前已全屏', { exact: true }).waitFor()
+  assert(await page.evaluate(() => {
+    Reflect.get(window, 'restoreMedia')()
+    Reflect.deleteProperty(window, 'restoreMedia')
+    return !document.fullscreenElement
+  }))
+}
+
 function observe() {
   if (location.protocol === 'about:') return
   const state = {
@@ -132,7 +243,7 @@ await test('Loopback Relay with Chromium and Mac Deck runtime', async t => {
     'PrivateWindowMarker', '云层观测', 'example.org', '答复样本', '"pcm"', 'sampleRate', 'contextLens']
   for (const [index, { width, height, dpr, name }] of views.entries()) {
     await t.test(name, async () => {
-      const mobile = width < 760
+      const mobile = width <= 760
       const version = 3 + index * 2
       await f.seed(version)
       const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: dpr, isMobile: mobile, hasTouch: true })
@@ -186,6 +297,8 @@ await test('Loopback Relay with Chromium and Mac Deck runtime', async t => {
         await page.locator('.mic-capsule[data-mic-state="off"]').waitFor()
         await page.waitForFunction(() => Reflect.get(window, 'observer').cold === 1)
         await layout(page)
+        await checkShell(page)
+        if (mobile) await mobileFullscreen(page)
         assert.equal(await page.evaluate(() => Reflect.get(window, 'observer').details), 0)
         if (!index) {
           await page.locator('.needs-tile').click()
@@ -223,6 +336,7 @@ await test('Loopback Relay with Chromium and Mac Deck runtime', async t => {
         await page.getByRole('button', { name: /甲.*细节甲/ }).click()
         await page.getByRole('button', { name: '已核对', exact: true }).click()
         await layout(page)
+        if (mobile) await page.locator('.toast').waitFor({ state: 'hidden' })
         if (index !== 0) await shot(page, name, dpr)
         const submit = async () => {
           await page.getByRole('button', { name: '核对发送正文' }).click()
@@ -282,6 +396,7 @@ await test('Loopback Relay with Chromium and Mac Deck runtime', async t => {
         assert(observed.pcm.length > 256)
         forbidden.push(observed.pcm, Buffer.from(observed.pcm, 'base64url').toString('base64'))
         assert.equal(observed.cold, 2)
+        await checkShell(page)
         assert((await f.admin('revoke ' + device.id)).revoked)
         await page.getByText('此设备已撤销').waitFor()
         await off()

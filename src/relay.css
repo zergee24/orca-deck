@@ -44,11 +44,23 @@
     .top-main { flex: 1; gap: 6px; }
     .brand { font-size: 12px; gap: 5px; }
     .channel-tag { font-size: 10px; }
-    .top-side { gap: 5px; }
+    .top-side { gap: 5px; flex-shrink: 0; }
     .speed-capsule, .top .quota-mini, .clock, .kpi-sep, .kpi:not(.kpi-needs),
-    .seg-btn span, .seg-sep, .full-toggle, .wall-count, .wall-clear-pill,
+    .seg-btn span, .wall-count, .wall-clear-pill,
     .pager-dots, .auto-bar, .signals-nav-summary, .wi-sync-pill { display: none; }
     .seg-btn, .mic-capsule, .kpi-needs { min-height: 44px; padding: 0 8px; }
+    .seg-btn { min-width: 44px; }
+    .toast { width: max-content; max-width: calc(100% - 24px); }
+    @media (max-width: 420px) {
+      .kpi-copy { flex-direction: column; gap: 1px; }
+      .kpi-badge { padding: 0 3px; }
+    }
+    @media (max-width: 370px) {
+      .mic-label, .kpi-chev { display: none; }
+      .mic-capsule { min-width: 44px; padding: 0 4px; }
+      .brand { letter-spacing: 0; font-size: 11px; }
+      .kpi-needs { gap: 3px; padding: 0 4px; }
+    }
     .kpi-capsule { padding: 0; gap: 0; flex-shrink: 0; }
     .kpi-needs b { font-size: 21px; }
     .kpi-needs .kpi-label { font-size: 12px; }

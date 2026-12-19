@@ -1,4 +1,4 @@
-const SHELL = 'orca-deck-shell-v7'
+const SHELL = 'orca-deck-shell-v8'
 const allowed = path => /^\/(?:|index\.html|manifest\.webmanifest|icon-(192|512)\.png|assets\/[\w-]+\.(js|css))$/.test(path)
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -13,12 +13,13 @@ self.addEventListener('activate', event => {
 })
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url)
-  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.search || !allowed(url.pathname)) return
+  // Use only bare same-origin shell URLs, never pairing fragments or queries (even empty ones).
+  if (event.request.method !== 'GET' || url.href !== self.location.origin + url.pathname || !allowed(url.pathname)) return
   event.respondWith((async () => {
     const cache = await caches.open(SHELL)
     try {
       const response = await fetch(event.request, { cache: 'no-store' })
-      if (response.ok && !response.redirected) await cache.put(event.request, response.clone())
+      if (response.ok && !response.redirected) await cache.put(url.href, response.clone())
       return response
     } catch {
       return await cache.match(event.request) ?? Response.error()

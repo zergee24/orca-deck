@@ -173,9 +173,14 @@ async function main() {
   const dir = defaultConfigDir()
 
   if (sub === 'relay') {
-    const command = args.join(' ')
-    if (!/^relay (?:setup https?:\/\/\S+|pair|status|devices|revoke [\da-f-]{36}|off)$/.test(command)) {
-      throw new Error('relay setup <https://origin> | pair | status | devices | revoke <id> | off')
+    let command = args.join(' ')
+    if (args[1] === 'pair' && args.length > 2) {
+      if (args.length !== 4 || args[2] !== '--ttl' || !/^(?:[1-9]|[12]\d|30)m$/.test(args[3])) {
+        throw new Error('用法：npm run manage -- relay pair [--ttl <1-30>m]')
+      }
+      command = `relay pair ${Number(args[3].slice(0, -1)) * 60_000}`
+    } else if (!/^relay (?:setup https?:\/\/\S+|pair|status|devices|revoke [\da-f-]{36}|off)$/.test(command)) {
+      throw new Error('relay setup <https://origin> | pair [--ttl <1-30>m] | status | devices | revoke <id> | off')
     }
     let password = ''
     if (args[1] === 'setup' && !process.stdin.isTTY) {
@@ -190,7 +195,8 @@ async function main() {
         { input: data.url, encoding: 'utf8', timeout: 30_000 })
       if (qr.status === 0) process.stdout.write(qr.stdout)
       else console.error('二维码生成失败，请在副屏直接打开下方链接')
-      console.log('五分钟内单次有效，请勿分享或记录')
+      const minutes = Math.ceil((data.expiresAt - Date.now()) / 60_000)
+      console.log(`${minutes === 5 ? '五' : minutes}分钟内单次有效，请勿分享或记录`)
       console.log(data.url)
     } else console.log(JSON.stringify(data, null, 2))
     return

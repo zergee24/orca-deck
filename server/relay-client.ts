@@ -286,10 +286,14 @@ export function relayClient(dir: string, env: NodeJS.ProcessEnv, deck: Deck, web
         if (!enabled) throw new Error('Relay credentials unavailable')
         break
       case 'pair': {
+        const ttlMs = arg === undefined ? 300_000 : Number(arg)
+        if (secret !== undefined || (arg !== undefined && !/^[1-9]\d*$/.test(arg)) || ttlMs < 60_000 || ttlMs > 1_800_000) {
+          return { error: 'Relay 配对有效期须为 60000 至 1800000 之间的整数毫秒' }
+        }
         if (!online) return { error: 'Relay 未连接，请核对地址与主机密钥' }
         const { privateKey, pub } = await ephemeral()
         const data = { d: deckId, c: randomBytes(9).toString('base64url'), p: pub }
-        const until = Date.now() + 300_000
+        const until = Date.now() + ttlMs
         if (!online) throw new Error('Offline')
         pair = { data, key: privateKey, until }
         return { url: store.config()!.url + '/#pair=' + Buffer.from(JSON.stringify(data)).toString('base64url'), expiresAt: until }

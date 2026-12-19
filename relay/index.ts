@@ -45,14 +45,15 @@ export function createRelay(secret: string, dist = 'dist', proxy = false) {
     if (req.method !== 'GET') return res.writeHead(405).end()
     if (req.url === '/healthz') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
     const path = req.url === '/' ? '/index.html' : req.url
-    if (!path || !/^\/(?:index\.html|manifest\.webmanifest|icon-(192|512)\.png|assets\/[\w-]+\.(js|css))$/.test(path)) {
+    if (!path || !/^\/(?:index\.html|sw\.js|manifest\.webmanifest|icon-(192|512)\.png|assets\/[\w-]+\.(js|css))$/.test(path)) {
       return res.writeHead(404).end()
     }
     try {
       const data = await readFile(join(dist, path))
       const body = path === '/index.html' ? data.toString().replace('<html ', '<html data-channel="relay" ') :
         path === '/manifest.webmanifest' ? JSON.stringify({ ...JSON.parse(data.toString()), orientation: 'any' }) : data
-      res.writeHead(200, { 'Content-Type': mime[path.split('.').at(-1)!] }).end(body)
+      const type = path === '/sw.js' ? 'text/javascript; charset=utf-8' : mime[path.split('.').at(-1)!]
+      res.writeHead(200, { 'Content-Type': type }).end(body)
     } catch { res.writeHead(404).end() }
   })
 

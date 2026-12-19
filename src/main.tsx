@@ -240,6 +240,16 @@ function EyeIcon({ hidden }: { hidden: boolean }) {
   )
 }
 
+const webkitDocument = document as Document & {
+  webkitFullscreenElement?: Element | null
+  webkitFullscreenEnabled?: boolean
+  webkitExitFullscreen?: () => void | Promise<void>
+}
+const fullscreenActive = () => Boolean(document.fullscreenElement || webkitDocument.webkitFullscreenElement)
+const standaloneDisplay = () => matchMedia('(display-mode: standalone)').matches ||
+  (navigator as Navigator & { standalone?: boolean }).standalone === true
+const fullscreenHint = '请在浏览器分享菜单中选择“添加到主屏幕”，从主屏幕打开即可全屏使用'
+
 function FullscreenIcon({ active }: { active: boolean }) {
   return active ? (
     <svg className="icon-seg" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
@@ -491,7 +501,7 @@ function App() {
     }
   }, [snapshot?.mic?.available, snapshot?.mic?.error, micState.phase, micState.code, showMicNotice])
   const mountedAt = useRef(Date.now())
-  const [full, setFull] = useState(Boolean(document.fullscreenElement))
+  const [full, setFull] = useState(fullscreenActive)
   const [motionPref, setMotionPref] = useState<MotionPref>(() => readMotionPref())
   const systemReducedMotion = useSystemReducedMotion()
   const toggleMotionPref = useCallback(() => {
@@ -772,8 +782,6 @@ function App() {
       void boot()
       syncTimeState(Date.now())
     }, 1000)
-    const change = () => setFull(Boolean(document.fullscreenElement))
-    document.addEventListener('fullscreenchange', change)
     return () => {
       alive = false
       clearInterval(timer)
@@ -781,7 +789,6 @@ function App() {
       clearTimeout(reboundTimer.current)
       clearTimeout(pulseTimer.current)
       clearTimeout(ritualTimer.current)
-      document.removeEventListener('fullscreenchange', change)
     }
   }, [syncTimeState])
 
@@ -928,6 +935,35 @@ function App() {
     clearTimeout(toastTimer.current)
     toastTimer.current = setTimeout(() => setToast(''), 4200)
   }, [])
+  useEffect(() => {
+    const change = () => setFull(fullscreenActive())
+    const failed = () => flash(fullscreenHint)
+    document.addEventListener('fullscreenchange', change)
+    document.addEventListener('webkitfullscreenchange', change)
+    document.addEventListener('fullscreenerror', failed)
+    document.addEventListener('webkitfullscreenerror', failed)
+    return () => {
+      document.removeEventListener('fullscreenchange', change)
+      document.removeEventListener('webkitfullscreenchange', change)
+      document.removeEventListener('fullscreenerror', failed)
+      document.removeEventListener('webkitfullscreenerror', failed)
+    }
+  }, [flash])
+  async function toggleFullscreen() {
+    if (standaloneDisplay()) return flash('当前已全屏')
+    const root = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void | Promise<void> }
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else if (webkitDocument.webkitFullscreenElement) {
+        if (!webkitDocument.webkitExitFullscreen) return flash(fullscreenHint)
+        await webkitDocument.webkitExitFullscreen()
+      } else if (document.fullscreenEnabled !== false && root.requestFullscreen) await root.requestFullscreen()
+      else if (webkitDocument.webkitFullscreenEnabled !== false && root.webkitRequestFullscreen) await root.webkitRequestFullscreen()
+      else flash(fullscreenHint)
+    } catch {
+      flash(fullscreenHint)
+    }
+  }
   const pick = useCallback((next: Selection, sessions?: Session[]) => {
     const ts = Date.now()
     activity.current = ts
@@ -1210,7 +1246,8 @@ function App() {
   const quotaBadgeLevel = worstQuotaLevel(visibleQuotas)
   const autoSynced = Boolean(snapshot?.sources.automations.at)
   const autoTotal = snapshot?.automations.length ?? 0
-  const showFullscreen = document.fullscreenEnabled && !matchMedia('(display-mode: standalone)').matches
+  const fullVisibility = (document.fullscreenEnabled || webkitDocument.webkitFullscreenEnabled) && !standaloneDisplay()
+    ? '' : ' mobile-only'
 
   const inspectorAccent = selected.type === 'bot' ? 'accent-sky'
     : selected.type === 'item' ? 'accent-needs'
@@ -1424,18 +1461,15 @@ function App() {
             <EyeIcon hidden={privacy} />
             <span>隐私</span>
           </button>
-          {showFullscreen && <>
-            <i className="seg-sep" aria-hidden="true" />
-            <button
-              className="btn-ghost seg-btn full-toggle"
-              aria-label={full ? '退出全屏' : '全屏'}
-              aria-pressed={full}
-              onClick={() => void (full ? document.exitFullscreen() : document.documentElement.requestFullscreen())
-                .catch(() => flash('当前浏览器未开启全屏'))}
-            >
-              <FullscreenIcon active={full} />
-            </button>
-          </>}
+          <i className={`seg-sep${fullVisibility}`} aria-hidden="true" />
+          <button
+            className={`btn-ghost seg-btn full-toggle${fullVisibility}`}
+            aria-label={full ? '退出全屏' : '全屏'}
+            aria-pressed={full}
+            onClick={toggleFullscreen}
+          >
+            <FullscreenIcon active={full} />
+          </button>
         </div>
 
         <TopClock wake={wake} />
@@ -2751,6 +2785,6 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
 }
 
 createRoot(document.getElementById('root')!).render(<App />)
-if (!remote && window.isSecureContext && 'serviceWorker' in navigator) {
+if (window.isSecureContext && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/sw.js').catch(() => { /* The live dashboard remains usable. */ })
 }
