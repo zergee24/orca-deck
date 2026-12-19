@@ -12,12 +12,12 @@ import { FaultsInspector, formatSignalsNavSummary, SignalInspector, SignalsStage
 import {
   ACKED_ERRORS_KEY, acknowledgeBotError, answers, automationProgress, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
-  formatCacheHitRate, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
+  formatCacheHitRate, formatChannelTag, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
   isSessionStalled, isTelemetryEmpty, MOTION_PREF_KEY, needsStatusKind, nextMotionPref,
   PIXEL_SHIFT_INTERVAL_MS, pixelShiftAt, pickDraft, primaryText, quotaLevel, readMotionPref,
-  runningMotionDurations, sessionElapsedMs, sessionSilentMs, signalTabBadge, speedDisplay, store, stored,
+  resolveBotGridLayout, runningMotionDurations, sessionElapsedMs, sessionSilentMs, signalTabBadge, speedDisplay, store, stored,
   summarizeFaults, summarizeRunningBot, tightestQuotaWindow, tileStateLabel, tileTone, toggleRightRailSelection, toolActionSessionLabel,
-  worstQuotaLevel, type AckedErrors, type Draft, type MotionPref, type NeedsStatusKind
+  worstQuotaLevel, type AckedErrors, type BotGridLayout, type Draft, type MotionPref, type NeedsStatusKind
 } from './state.ts'
 import { armClickGuard, classifySwipeAxis, consumeSuppressedClick, createClickGuard, dampedDragOffset, isEdgeGesture, resetClickGuard, resolveSwipe, type SwipeAxis } from './swipe.ts'
 import { RemoteMicClient, type MicClientSnapshot } from './mic.ts'
@@ -501,6 +501,9 @@ function App() {
     }
   }, [snapshot?.mic?.available, snapshot?.mic?.error, micState.phase, micState.code, showMicNotice])
   const mountedAt = useRef(Date.now())
+  const [botGridLayout, setBotGridLayout] = useState<BotGridLayout>(() =>
+    resolveBotGridLayout(window.innerWidth, window.innerHeight)
+  )
   const [full, setFull] = useState(fullscreenActive)
   const [motionPref, setMotionPref] = useState<MotionPref>(() => readMotionPref())
   const systemReducedMotion = useSystemReducedMotion()
@@ -536,6 +539,35 @@ function App() {
   const stageRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLElement>(null)
   const pagerRefEl = useRef<HTMLDivElement>(null)
+  const pairedForGrid = Boolean(access?.paired)
+  useEffect(() => {
+    const syncLayout = () => {
+      const stageWidth = stageRef.current?.clientWidth
+      const next = resolveBotGridLayout(window.innerWidth, window.innerHeight, stageWidth)
+      setBotGridLayout(cur =>
+        cur.cols === next.cols && cur.rows === next.rows && cur.pageSize === next.pageSize ? cur : next
+      )
+    }
+    syncLayout()
+    window.addEventListener('resize', syncLayout)
+    const mqls = [
+      window.matchMedia('(max-width: 920px)'),
+      window.matchMedia('(max-width: 640px)'),
+      window.matchMedia('(max-width: 339px)'),
+      window.matchMedia('(min-height: 640px)')
+    ]
+    for (const mql of mqls) mql.addEventListener('change', syncLayout)
+    let ro: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined' && stageRef.current) {
+      ro = new ResizeObserver(syncLayout)
+      ro.observe(stageRef.current)
+    }
+    return () => {
+      window.removeEventListener('resize', syncLayout)
+      for (const mql of mqls) mql.removeEventListener('change', syncLayout)
+      ro?.disconnect()
+    }
+  }, [stageView, pairedForGrid])
   const dragOffsetRef = useRef(0)
   const clickGuard = useRef(createClickGuard())
   const pagerRef = useRef({ visiblePage: 0, totalPages: 1, offline: false })
@@ -1186,10 +1218,11 @@ function App() {
   const briefingWindow = beijingPeriodRange(briefingPeriod, now, briefingDate)
   const bots = snapshot?.bots ?? []
   const stand = snapshot?.standalone ?? []
-  const totalPages = Math.max(1, Math.ceil(bots.length / 6))
+  const pageSize = botGridLayout.pageSize
+  const totalPages = Math.max(1, Math.ceil(bots.length / pageSize))
   const visiblePage = Math.min(page, totalPages - 1)
   pagerRef.current = { visiblePage, totalPages, offline }
-  const pageBots = bots.slice(visiblePage * 6, visiblePage * 6 + 6)
+  const pageBots = bots.slice(visiblePage * pageSize, visiblePage * pageSize + pageSize)
   const totalNeeds = Math.max(1, Math.ceil(items.length / 2))
   const visibleNeeds = Math.min(needsPage, totalNeeds - 1)
   const visibleNeedsSlice = items.slice(visibleNeeds * 2, visibleNeeds * 2 + 2)
@@ -1371,7 +1404,7 @@ function App() {
       <div className="top-main">
         <div className="identity">
           <span className="brand"><i className={`led ${partial || fresh === null ? 'needs' : 'ok'}`} />ORCA DECK</span>
-          {remote ? <span className="channel-tag">{offline ? 'RELAY · 重连中' : 'RELAY · E2EE'}</span> :
+          {remote ? <span className="channel-tag">{formatChannelTag('RELAY', offline ? '重连中' : 'E2EE')}</span> :
             <div className="local-sync"><span>{location.protocol === 'https:' ? 'LAN' : 'USB'}</span> <SyncMeta partial={Boolean(partial)} fresh={fresh} /></div>}
         </div>
         <SpeedCapsule runningCount={runningCount} selected={selected.type === 'telemetry'} onPick={onPickTelemetry} />
@@ -1804,8 +1837,18 @@ function App() {
               key={pageMotion.token}
               ref={gridRef}
               className={`bot-grid ${dragPhase === 'dragging' ? 'dragging' : ''} ${dragPhase === 'rebounding' ? 'rebounding' : ''} ${pageMotion.direction === 1 ? 'enter-next' : pageMotion.direction === -1 ? 'enter-prev' : ''}`}
+              data-cols={botGridLayout.cols}
+              data-rows={botGridLayout.rows}
               aria-label="Bot 灯墙"
-              style={dragPhase === 'dragging' ? { transform: `translate3d(${dragOffsetRef.current}px, 0, 0)` } : dragPhase === 'rebounding' ? { transform: 'translate3d(0px, 0, 0)' } : undefined}
+              style={{
+                '--bot-cols': botGridLayout.cols,
+                '--bot-rows': botGridLayout.rows,
+                ...(dragPhase === 'dragging'
+                  ? { transform: `translate3d(${dragOffsetRef.current}px, 0, 0)` }
+                  : dragPhase === 'rebounding'
+                    ? { transform: 'translate3d(0px, 0, 0)' }
+                    : {})
+              } as React.CSSProperties}
               onAnimationEnd={event => {
                 if (event.target === event.currentTarget) setPageMotion(old => old.direction ? { ...old, direction: 0 } : old)
               }}
@@ -1813,7 +1856,7 @@ function App() {
                 if (event.target === event.currentTarget && event.propertyName === 'transform') finishRebound()
               }}
             >
-              {pageBots.map((b, index) => {
+              {pageBots.map(b => {
                 const unread = b.sessions.filter(s => s.unread)
                 const seen = !!unread.length && unread.every(s => glanced[s.key] === s.revision)
                 const light = botLights.get(b.id)!
@@ -1823,22 +1866,18 @@ function App() {
                 const stalledSilent = tone === 'running' ? botStalledSilentMs(b.sessions, now) : null
                 const elapsedText = maxElapsed !== null ? formatDuration(maxElapsed) : undefined
                 const runDur = tone === 'running' ? runningMotionDurations(botRunCount) : undefined
-                const tileStyle: React.CSSProperties & Record<string, string | number | undefined> = {
-                  gridColumn: index % 3 + 1,
-                  gridRow: Math.floor(index / 3) + 1,
-                  ...(runDur ? {
-                    '--run-aurora-dur': `${runDur.aurora}s`,
-                    '--run-sheen-dur': `${runDur.sheen}s`,
-                    '--run-halo-dur': `${runDur.halo}s`,
-                    '--run-dot-dur': `${runDur.dot}s`
-                  } : {})
-                }
+                const tileStyle: (React.CSSProperties & Record<string, string | number | undefined>) | undefined = runDur ? {
+                  '--run-aurora-dur': `${runDur.aurora}s`,
+                  '--run-sheen-dur': `${runDur.sheen}s`,
+                  '--run-halo-dur': `${runDur.halo}s`,
+                  '--run-dot-dur': `${runDur.dot}s`
+                } : undefined
                 return <button className={`bot-tile ${tone} ${stalledSilent !== null ? 'has-stall' : ''} ${seen ? 'glanced' : ''} ${activePulse?.faults.includes(b.id) ? 'arrival' : ''}`}
                   data-running-count={tone === 'running' ? Math.max(1, botRunCount) : undefined}
                   data-stalled={stalledSilent !== null ? 'true' : undefined}
                   style={tileStyle}
                   aria-pressed={bot?.id === b.id} key={b.id} onClick={() => togglePick({ type: 'bot', id: b.id }, b.sessions)}>
-                  <span className="tile-status"><span className="tile-state"><i className="led" /> {tileStateLabel(light, botRunCount, elapsedText)}</span>
+                  <span className="tile-status"><span className="tile-state"><i className="led" /><span className="tile-state-text">{tileStateLabel(light, botRunCount, elapsedText)}</span></span>
                     {stalledSilent !== null
                       ? <span className="stall-pip" data-stall-badge="true">疑似卡顿 · {formatDuration(stalledSilent)}</span>
                       : !!unread.length && <span className={`pip ${seen ? 'glanced' : ''}`}>{seen ? '已瞥' : '有更新'}</span>}</span>
@@ -1917,13 +1956,16 @@ function App() {
           {remote ? <>
             <button className="btn-secondary mobile-only" disabled={privacy || offline} onClick={() => localJump()}>切换到 Orca</button>
             <button className="btn-ghost mobile-only" aria-label="关闭详情" onClick={() => setSelection(undefined)}>×</button>
-          </> : <button
-            className="btn-secondary mac-jump"
-            disabled={!macJumpEnabled}
-            onClick={handleMacJump}
-          >
-            切到 Mac ↗
-          </button>}
+          </> : <>
+            <button
+              className="btn-secondary mac-jump"
+              disabled={!macJumpEnabled}
+              onClick={handleMacJump}
+            >
+              切到 Mac ↗
+            </button>
+            <button className="btn-ghost mobile-only" aria-label="关闭详情" onClick={() => setSelection(undefined)}>×</button>
+          </>}
         </header>
 
         {!remote && rail.showLensSlot && (

@@ -2205,8 +2205,229 @@ try {
   }
   await verifyCompactViewport(1143, 686)
   await verifyCompactViewport(1000, 600)
+
+  // Mobile portrait verification across 360×800, 390×844, 430×932 (2 cols) and 320×844 (1 col)
+  const savedBots = deck.snapshot.bots
+  const mobileNow = Date.now()
+  const makeSession = (key: string, light: 'idle' | 'unread' | 'running' | 'waiting', unreadFlag = false, extra: Record<string, unknown> = {}) => ({
+    key,
+    title: key,
+    light,
+    unread: unreadFlag,
+    revision: `rev_${key}`,
+    updatedAt: mobileNow - 60_000,
+    ...(light === 'running' ? { stateStartedAt: mobileNow - 3 * 60_000 } : {}),
+    ...extra
+  })
+  deck.snapshot.bots = [
+    { id: 'mb-1', name: '产研 Controller', slot: 0, avatar: { kind: 'fallback', fallback: '产' }, sessions: [makeSession('s1', 'unread', true)] },
+    { id: 'mb-2', name: '数据查询与分析', slot: 1, avatar: { kind: 'fallback', fallback: '数' }, sessions: [makeSession('s2', 'idle', false), makeSession('s2b', 'idle', false)] },
+    { id: 'mb-3', name: '架构设计', slot: 2, avatar: { kind: 'fallback', fallback: '架' }, sessions: [makeSession('s3', 'idle', false)] },
+    { id: 'mb-4', name: 'PR评审', slot: 3, avatar: { kind: 'fallback', fallback: '评' }, sessions: [makeSession('s4', 'unread', true), makeSession('s4b', 'unread', true)] },
+    {
+      id: 'mb-5',
+      name: '发布 Bot',
+      slot: 4,
+      avatar: { kind: 'fallback', fallback: '发' },
+      sessions: [
+        makeSession('s5a', 'running', true, { toolName: 'execute' }),
+        makeSession('s5b', 'running', false, { toolName: 'search' }),
+        makeSession('s5c', 'idle', true)
+      ]
+    },
+    { id: 'mb-6', name: '质量巡检助手', slot: 5, avatar: { kind: 'fallback', fallback: '质' }, sessions: [makeSession('s6', 'waiting', false)] },
+    { id: 'mb-7', name: '基础设施运维', slot: 6, avatar: { kind: 'fallback', fallback: '基' }, sessions: [makeSession('s7', 'idle', false)] },
+    { id: 'mb-8', name: '需求洞察分析', slot: 7, avatar: { kind: 'fallback', fallback: '需' }, sessions: [makeSession('s8', 'idle', true)] }
+  ]
+  deck.snapshot.items = []
+  web.broadcast()
+
+  const verifyMobilePortrait = async (width: number, height: number, expectedCols: 1 | 2) => {
+    await page.setViewportSize({ width, height })
+    const closeDetail = page.getByLabel('关闭详情')
+    if (await closeDetail.isVisible()) await closeDetail.click()
+    await page.locator('[data-stage-tab="bots"]').click()
+    await page.waitForFunction(cols => {
+      const grid = document.querySelector('.bot-grid')
+      return grid?.getAttribute('data-cols') === String(cols)
+    }, expectedCols)
+    const botCheck = await page.evaluate(({ w, cols }) => {
+      const html = document.documentElement
+      const deckEl = document.querySelector('.deck')!
+      const grid = document.querySelector('.bot-grid')!
+      const gridRect = grid.getBoundingClientRect()
+      const tiles = [...grid.querySelectorAll<HTMLElement>('.bot-tile')]
+      const rects = tiles.map(t => ({
+        name: t.querySelector('.tile-name')?.textContent?.trim() ?? '',
+        rect: t.getBoundingClientRect(),
+        el: t
+      }))
+      const uniqueXs = [...new Set(rects.map(r => Math.round(r.rect.left)))]
+      const overlaps: string[] = []
+      const clippedCards: string[] = []
+      const badTitles: string[] = []
+      const badBadges: string[] = []
+      for (let i = 0; i < rects.length; i++) {
+        const a = rects[i]
+        if (a.rect.left < gridRect.left - 0.5 || a.rect.right > gridRect.right + 0.5 || a.rect.left < -0.5 || a.rect.right > w + 0.5) {
+          clippedCards.push(`${a.name}(${a.rect.left.toFixed(1)}..${a.rect.right.toFixed(1)} vs ${gridRect.left.toFixed(1)}..${gridRect.right.toFixed(1)})`)
+        }
+        for (let j = i + 1; j < rects.length; j++) {
+          const b = rects[j]
+          const sameRow = Math.abs(a.rect.top - b.rect.top) < 8
+          if (sameRow) {
+            const [left, right] = a.rect.left <= b.rect.left ? [a, b] : [b, a]
+            if (left.rect.left + left.rect.width > right.rect.left + 0.5) {
+              overlaps.push(`${left.name} overlaps ${right.name}`)
+            }
+          } else {
+            const [top, bottom] = a.rect.top <= b.rect.top ? [a, b] : [b, a]
+            const sameCol = Math.abs(top.rect.left - bottom.rect.left) < 8
+            if (sameCol && top.rect.bottom > bottom.rect.top + 0.5) {
+              overlaps.push(`${top.name} vertically overlaps ${bottom.name}`)
+            }
+          }
+        }
+        const nameEl = a.el.querySelector<HTMLElement>('.tile-name')!
+        const nameRect = nameEl.getBoundingClientRect()
+        if (
+          nameRect.width < 100 ||
+          nameRect.left < a.rect.left - 0.5 ||
+          nameRect.right > a.rect.right + 0.5 ||
+          nameEl.scrollWidth > nameEl.clientWidth + 1 ||
+          nameEl.scrollHeight > nameEl.clientHeight + 1
+        ) {
+          badTitles.push(`${a.name}(w=${nameRect.width.toFixed(1)}, sw=${nameEl.scrollWidth}/${nameEl.clientWidth}, sh=${nameEl.scrollHeight}/${nameEl.clientHeight})`)
+        }
+        const stateEl = a.el.querySelector<HTMLElement>('.tile-state')!
+        const stateRect = stateEl.getBoundingClientRect()
+        if (stateRect.left < a.rect.left - 0.5 || stateRect.right > a.rect.right + 0.5) {
+          badBadges.push(`${a.name}:state`)
+        }
+        const pipEl = a.el.querySelector<HTMLElement>('.pip, .stall-pip')
+        if (pipEl) {
+          const pipRect = pipEl.getBoundingClientRect()
+          if (
+            pipRect.right > a.rect.right + 0.5 ||
+            stateRect.right > pipRect.left + 0.5 ||
+            pipEl.scrollWidth > pipEl.clientWidth + 1
+          ) {
+            badBadges.push(`${a.name}:pip(${pipEl.textContent?.trim()}, pr=${pipRect.right.toFixed(1)} vs cr=${a.rect.right.toFixed(1)}, sr=${stateRect.right.toFixed(1)} vs pl=${pipRect.left.toFixed(1)})`)
+          }
+        }
+      }
+      const runningCard = rects.find(r => r.name === '发布 Bot')
+      const runningStateText = runningCard?.el.querySelector('.tile-state')?.textContent?.trim() ?? ''
+      const runningPipText = runningCard?.el.querySelector('.pip')?.textContent?.trim() ?? ''
+      const pagerText = document.querySelector('.wall-page')?.textContent?.trim() ?? ''
+      return {
+        docOverflowX: html.scrollWidth > w,
+        deckOverflowX: deckEl.scrollWidth > w,
+        gridOverflowX: grid.scrollWidth > grid.clientWidth + 1,
+        colsAttr: grid.getAttribute('data-cols'),
+        uniqueColCount: uniqueXs.length,
+        tileCount: tiles.length,
+        overlaps,
+        clippedCards,
+        badTitles,
+        badBadges,
+        runningStateText,
+        runningPipText,
+        pagerText,
+        expectedCols: cols
+      }
+    }, { w: width, cols: expectedCols })
+    assert.equal(botCheck.docOverflowX, false, `${width}x${height} mobile doc horizontal overflow`)
+    assert.equal(botCheck.deckOverflowX, false, `${width}x${height} mobile deck horizontal overflow`)
+    assert.equal(botCheck.gridOverflowX, false, `${width}x${height} mobile bot-grid horizontal overflow`)
+    assert.equal(botCheck.colsAttr, String(expectedCols))
+    assert.equal(botCheck.uniqueColCount, expectedCols, `${width}x${height} expected ${expectedCols} columns`)
+    assert.equal(botCheck.tileCount, expectedCols === 2 ? 6 : 3)
+    assert.deepEqual(botCheck.overlaps, [], `${width}x${height} bot card overlap`)
+    assert.deepEqual(botCheck.clippedCards, [], `${width}x${height} bot card clipped`)
+    assert.deepEqual(botCheck.badTitles, [], `${width}x${height} bot title truncated/clipped`)
+    assert.deepEqual(botCheck.badBadges, [], `${width}x${height} bot badge clipped`)
+    if (expectedCols === 2) {
+      assert.equal(botCheck.runningStateText, '运行中 · 2')
+      assert.equal(botCheck.runningPipText, '有更新')
+      assert.equal(botCheck.pagerText, '1/2')
+      await page.getByLabel('下一页 Bot').click()
+      await page.waitForFunction(() => document.querySelector('.wall-page')?.textContent?.trim() === '2/2')
+      assert.equal(await page.locator('.bot-tile').count(), 2)
+      await page.getByLabel('上一页 Bot').click()
+      await page.waitForFunction(() => {
+        const g = document.querySelector('.bot-grid')
+        return document.querySelector('.wall-page')?.textContent?.trim() === '1/2' &&
+          Boolean(g && !g.classList.contains('enter-prev') && !g.classList.contains('enter-next'))
+      })
+    } else {
+      assert.equal(botCheck.pagerText, '1/3')
+    }
+
+    // Verify Items Tab (Level 1 + Level 2 + Briefing) zero horizontal overflow on mobile portrait
+    await page.locator('[data-stage-tab="items"]').click()
+    await page.locator('[data-work-view="overview"]').waitFor()
+    const itemsL1 = await page.evaluate(w => ({
+      docOverflowX: document.documentElement.scrollWidth > w,
+      deckOverflowX: document.querySelector('.deck')!.scrollWidth > w,
+      badCards: [...document.querySelectorAll('.wi-status-card')].filter(c => {
+        const r = c.getBoundingClientRect()
+        return c.scrollWidth > c.clientWidth + 1 || r.left < -0.5 || r.right > w + 0.5
+      }).length
+    }), width)
+    assert.equal(itemsL1.docOverflowX, false, `${width}x${height} mobile items L1 doc overflow`)
+    assert.equal(itemsL1.deckOverflowX, false, `${width}x${height} mobile items L1 deck overflow`)
+    assert.equal(itemsL1.badCards, 0, `${width}x${height} mobile items L1 card overflow`)
+
+    await page.locator('[data-enter-all-open="true"]').click()
+    await page.locator('[data-work-view="list"]').waitFor()
+    const itemsL2 = await page.evaluate(w => {
+      const cards = [...document.querySelectorAll('.wi-item-card')]
+      const uniqueXs = new Set(cards.map(c => Math.round(c.getBoundingClientRect().left)))
+      return {
+        docOverflowX: document.documentElement.scrollWidth > w,
+        uniqueColCount: uniqueXs.size,
+        badCards: cards.filter(c => c.scrollWidth > c.clientWidth + 1 || c.getBoundingClientRect().right > w + 0.5).length
+      }
+    }, width)
+    assert.equal(itemsL2.docOverflowX, false, `${width}x${height} mobile items L2 doc overflow`)
+    assert(itemsL2.uniqueColCount <= 1, `${width}x${height} mobile items L2 should be single column`)
+    assert.equal(itemsL2.badCards, 0, `${width}x${height} mobile items L2 card overflow`)
+    await page.locator('[data-briefing-btn="true"]').click()
+    await page.locator('[data-work-view="briefing"]').waitFor()
+    assert.equal(await page.evaluate(w => document.documentElement.scrollWidth > w, width), false, `${width}x${height} mobile briefing overflow`)
+    await page.locator('[data-briefing-close="true"]').click()
+    await page.locator('[data-wi-back="true"]').click()
+
+    // Verify Signals Tab zero horizontal overflow & single column on mobile portrait
+    await page.locator('[data-stage-tab="signals"]').click()
+    await page.locator('[data-signals-view="grid"]').waitFor()
+    const sigMobile = await page.evaluate(w => {
+      const cards = [...document.querySelectorAll('.signal-card')]
+      const uniqueXs = new Set(cards.map(c => Math.round(c.getBoundingClientRect().left)))
+      return {
+        docOverflowX: document.documentElement.scrollWidth > w,
+        deckOverflowX: document.querySelector('.deck')!.scrollWidth > w,
+        uniqueColCount: uniqueXs.size,
+        badCards: cards.filter(c => c.scrollWidth > c.clientWidth + 1 || c.getBoundingClientRect().right > w + 0.5).length
+      }
+    }, width)
+    assert.equal(sigMobile.docOverflowX, false, `${width}x${height} mobile signals doc overflow`)
+    assert.equal(sigMobile.deckOverflowX, false, `${width}x${height} mobile signals deck overflow`)
+    assert(sigMobile.uniqueColCount <= 1, `${width}x${height} mobile signals should be single column`)
+    assert.equal(sigMobile.badCards, 0, `${width}x${height} mobile signals card overflow`)
+    await page.locator('[data-stage-tab="bots"]').click()
+    await page.locator('.bot-grid').waitFor()
+  }
+
+  await verifyMobilePortrait(360, 800, 2)
+  await verifyMobilePortrait(390, 844, 2)
+  await verifyMobilePortrait(430, 932, 2)
+  await verifyMobilePortrait(320, 844, 1)
+  deck.snapshot.bots = savedBots
   deck.snapshot.signals = emptySignalsSnapshot()
   web.broadcast()
+  await page.setViewportSize({ width: 1280, height: 800 })
 
   // Verify browser mode pairing copy, one-time direct-open 302 redirect (clean URL) & single-use replay rejection
   const browserAccess = new Access(directory)

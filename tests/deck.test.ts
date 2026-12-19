@@ -18,10 +18,10 @@ import { deliveryText, emptyTelemetry } from '../shared/types.ts'
 import {
   acknowledgeBotError, answers, automationProgress, botAlertErrorAt, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
-  formatCacheHitRate, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
+  formatCacheHitRate, formatChannelTag, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
   isSessionStalled, isTelemetryEmpty, needsStatusKind, nextMotionPref, normalizeMotionPref,
   PIXEL_SHIFT_INTERVAL_MS, PIXEL_SHIFT_PATH, pixelShiftAt, pickDraft,
-  quotaLevel, runningMotionDurations, speedDisplay, speedMotionDurations, summarizeRunningBot, tightestQuotaWindow, tileStateLabel,
+  quotaLevel, resolveBotGridLayout, runningMotionDurations, speedDisplay, speedMotionDurations, summarizeRunningBot, tightestQuotaWindow, tileStateLabel,
   tileTone, toolActionLabel, toolActionSessionLabel, worstQuotaLevel
 } from '../src/state.ts'
 import { bot, chat, item, result, stub } from './fixtures.ts'
@@ -1027,4 +1027,30 @@ test('telemetry display helpers classify iridescent speed tiers, constant deep-s
   assert.equal(normalizeMotionPref('anything-else'), 'auto')
   assert.equal(nextMotionPref('auto'), 'force')
   assert.equal(nextMotionPref('force'), 'auto')
+})
+
+test('resolveBotGridLayout adapts columns and pageSize across desktop, tablet, mobile, and ultra-narrow screens', () => {
+  // Wide desktop / Y900 / 1280x800 / iPlay 40 stay 3x2 = 6
+  assert.deepEqual(resolveBotGridLayout(1536, 1024), { cols: 3, rows: 2, pageSize: 6 })
+  assert.deepEqual(resolveBotGridLayout(1280, 800), { cols: 3, rows: 2, pageSize: 6 })
+  assert.deepEqual(resolveBotGridLayout(1143, 686), { cols: 3, rows: 2, pageSize: 6 })
+  assert.deepEqual(resolveBotGridLayout(1000, 600), { cols: 3, rows: 2, pageSize: 6 })
+  // Tablet portrait & mobile portrait (360 / 390 / 430 / 760) adapt to 2 columns
+  assert.deepEqual(resolveBotGridLayout(760, 844, 736), { cols: 2, rows: 3, pageSize: 6 })
+  assert.deepEqual(resolveBotGridLayout(430, 932, 406), { cols: 2, rows: 3, pageSize: 6 })
+  assert.deepEqual(resolveBotGridLayout(390, 844, 366), { cols: 2, rows: 3, pageSize: 6 })
+  assert.deepEqual(resolveBotGridLayout(360, 800, 336), { cols: 2, rows: 3, pageSize: 6 })
+  // Shorter narrow viewport adapts to 2x2 = 4
+  assert.deepEqual(resolveBotGridLayout(390, 580, 366), { cols: 2, rows: 2, pageSize: 4 })
+  // Ultra-narrow (< 340px) adapts to 1 column
+  assert.deepEqual(resolveBotGridLayout(320, 844, 296), { cols: 1, rows: 3, pageSize: 3 })
+  assert.deepEqual(resolveBotGridLayout(360, 800, 300), { cols: 1, rows: 3, pageSize: 3 })
+})
+
+test('formatChannelTag omits trailing separator dot when detail text is empty', () => {
+  assert.equal(formatChannelTag('RELAY', 'E2EE'), 'RELAY · E2EE')
+  assert.equal(formatChannelTag('RELAY', '重连中'), 'RELAY · 重连中')
+  assert.equal(formatChannelTag('RELAY', ''), 'RELAY')
+  assert.equal(formatChannelTag('RELAY', '   '), 'RELAY')
+  assert.equal(formatChannelTag('RELAY', null), 'RELAY')
 })

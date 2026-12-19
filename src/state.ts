@@ -179,6 +179,28 @@ export const tileStateLabel = (light: Light, runningSessions: number, elapsedTex
   return primaryText(light)
 }
 
+export type BotGridLayout = {
+  cols: 1 | 2 | 3
+  rows: 2 | 3
+  pageSize: number
+}
+
+export function resolveBotGridLayout(viewportWidth: number, viewportHeight: number, stageWidth?: number): BotGridLayout {
+  if (viewportWidth > 920) return { cols: 3, rows: 2, pageSize: 6 }
+  if (viewportWidth < 340 || (stageWidth !== undefined && stageWidth > 0 && stageWidth < 312)) {
+    return { cols: 1, rows: 3, pageSize: 3 }
+  }
+  const rows: 2 | 3 = viewportHeight >= 640 ? 3 : 2
+  return { cols: 2, rows, pageSize: 2 * rows }
+}
+
+export function formatChannelTag(channel: string, detail?: string | null): string {
+  const head = channel.trim()
+  const tail = detail?.trim() ?? ''
+  if (!head) return tail
+  return tail ? `${head} · ${tail}` : head
+}
+
 export type SpeedTier = 'idle' | 'waiting' | 'unavailable' | 'cool' | 'steady' | 'warm' | 'hot'
 export type SpeedMotionDurations = {
   aurora: number

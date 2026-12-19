@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { execFile, spawnSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { chromium, type Page } from 'playwright-core'
 import { item } from './fixtures.ts'
 import { fixture, until } from './relay-fixture.ts'
@@ -26,7 +26,7 @@ async function layout(page: Page, grid = false) {
     const problems: string[] = []
     const root = document.documentElement
     for (const el of [root, ...document.querySelectorAll<HTMLElement>(
-      '.deck, .top, .deck-body, .wall, .wall-nav, .wall-tabs, .wi-status-grid, .inspector, .inspector-sticky, button')]) {
+      '.deck, .top, .deck-body, .wall, .wall-nav, .wall-tabs, .bot-grid, .wi-status-grid, .inspector, .inspector-sticky, button')]) {
       if (!el.offsetWidth) continue
       const r = el.getBoundingClientRect()
       // Animated light layers extend beyond the clip by design. Measure their visible content directly.
@@ -39,6 +39,38 @@ async function layout(page: Page, grid = false) {
       if (el.matches('.wi-status-card, .sticky-main, .wall-tab, .mic-capsule, .needs-tile')) {
         if (r.height < 44 || r.top < 0 || r.bottom > innerHeight + 1 || el.scrollHeight > el.clientHeight + 1) problems.push(el.className + ' height')
       }
+    }
+    const botGrid = document.querySelector<HTMLElement>('.bot-grid')
+    if (botGrid && botGrid.offsetWidth) {
+      const gr = botGrid.getBoundingClientRect()
+      const tiles = [...botGrid.querySelectorAll<HTMLElement>('.bot-tile')]
+      const tileRects = tiles.map(t => ({ el: t, r: t.getBoundingClientRect() }))
+      for (let i = 0; i < tileRects.length; i++) {
+        const a = tileRects[i]
+        if (a.r.left < gr.left - 0.5 || a.r.right > gr.right + 0.5) problems.push('bot-tile-clip')
+        for (let j = i + 1; j < tileRects.length; j++) {
+          const b = tileRects[j]
+          if (Math.abs(a.r.top - b.r.top) < 8) {
+            const [left, right] = a.r.left <= b.r.left ? [a, b] : [b, a]
+            if (left.r.left + left.r.width > right.r.left + 0.5) problems.push('bot-tile-overlap')
+          }
+        }
+        const badge = a.el.querySelector<HTMLElement>('.pip, .stall-pip')
+        const stateEl = a.el.querySelector<HTMLElement>('.tile-state')
+        if (badge && stateEl) {
+          const br = badge.getBoundingClientRect()
+          const sr = stateEl.getBoundingClientRect()
+          if (br.right > a.r.right + 0.5 || sr.right > br.left + 0.5) problems.push('bot-badge-clip')
+        }
+      }
+      const expectedCols = innerWidth > 920 ? 3 : innerWidth < 340 ? 1 : 2
+      const uniqueCols = new Set(tileRects.map(t => Math.round(t.r.left))).size
+      if (tiles.length >= expectedCols && uniqueCols !== expectedCols) problems.push(`bot-cols-${uniqueCols}-vs-${expectedCols}`)
+    }
+    const channelTag = document.querySelector<HTMLElement>('.channel-tag')
+    if (channelTag && channelTag.offsetWidth) {
+      const text = channelTag.textContent?.trim() ?? ''
+      if (text.endsWith('·') || channelTag.getBoundingClientRect().height > 22) problems.push('channel-tag:' + text)
     }
     if (grid) {
       const cards = Array.from(document.querySelectorAll('.wi-status-card'))
@@ -298,7 +330,43 @@ await test('Loopback Relay with Chromium and Mac Deck runtime', async t => {
         await page.waitForFunction(() => Reflect.get(window, 'observer').cold === 1)
         await layout(page)
         await checkShell(page)
-        if (mobile) await mobileFullscreen(page)
+        if (mobile) {
+          const fixedShot = process.env.DECK_MOBILE_FIXED_SHOT
+          if (fixedShot) {
+            const origBots = f.runtime.deck.snapshot.bots
+            const origItems = f.runtime.deck.snapshot.items
+            const origStand = f.runtime.deck.snapshot.standalone
+            const ts = Date.now()
+            const s = (key: string, light: 'idle' | 'unread' | 'running' | 'waiting', unreadFlag = false) => ({
+              key, title: key, light, unread: unreadFlag, revision: 'r_' + key, updatedAt: ts - 60_000,
+              ...(light === 'running' ? { stateStartedAt: ts - 3 * 60_000 } : {})
+            })
+            f.runtime.deck.snapshot.items = []
+            f.runtime.deck.snapshot.standalone = [s('st1', 'idle'), s('st2', 'idle'), s('st3', 'idle'), s('st4', 'idle')]
+            f.runtime.deck.snapshot.bots = [
+              { id: 'shot-1', name: '产研 Controller', slot: 0, avatar: { kind: 'fallback', fallback: '产' }, sessions: [s('b1', 'unread', true)] },
+              { id: 'shot-2', name: '数据查询与分析', slot: 1, avatar: { kind: 'fallback', fallback: '数' }, sessions: [s('b2a', 'idle'), s('b2b', 'idle')] },
+              { id: 'shot-3', name: '架构设计', slot: 2, avatar: { kind: 'fallback', fallback: '架' }, sessions: [s('b3', 'idle')] },
+              { id: 'shot-4', name: 'PR评审', slot: 3, avatar: { kind: 'fallback', fallback: '评' }, sessions: [s('b4a', 'unread', true), s('b4b', 'unread', true)] },
+              { id: 'shot-5', name: '发布 Bot', slot: 4, avatar: { kind: 'fallback', fallback: '发' }, sessions: [s('b5a', 'running', true), s('b5b', 'running'), s('b5c', 'unread', true), s('b5d', 'idle')] },
+              { id: 'shot-6', name: '质量巡检助手', slot: 5, avatar: { kind: 'fallback', fallback: '质' }, sessions: [s('b6', 'waiting')] },
+              { id: 'shot-7', name: '基础设施运维', slot: 6, avatar: { kind: 'fallback', fallback: '基' }, sessions: [s('b7', 'idle')] },
+              { id: 'shot-8', name: '需求洞察分析', slot: 7, avatar: { kind: 'fallback', fallback: '需' }, sessions: [s('b8', 'unread', true)] }
+            ]
+            Reflect.get(f.runtime.deck, 'notify')()
+            await page.locator('.tile-name', { hasText: '发布 Bot' }).waitFor()
+            await page.waitForFunction(() => document.querySelector('.wall-page')?.textContent?.trim() === '1/2')
+            await layout(page)
+            mkdirSync(dirname(fixedShot), { recursive: true })
+            await page.screenshot({ path: fixedShot, animations: 'disabled' })
+            f.runtime.deck.snapshot.bots = origBots
+            f.runtime.deck.snapshot.items = origItems
+            f.runtime.deck.snapshot.standalone = origStand
+            Reflect.get(f.runtime.deck, 'notify')()
+            await page.locator('.needs-tile').waitFor()
+          }
+          await mobileFullscreen(page)
+        }
         assert.equal(await page.evaluate(() => Reflect.get(window, 'observer').details), 0)
         if (!index) {
           await page.locator('.needs-tile').click()
