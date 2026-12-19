@@ -1267,6 +1267,8 @@ try {
   assert.equal(await page.locator('[data-status-card="done_today"]').count(), 0)
   assert.equal(await page.locator('[data-work-open-count]').textContent(), '2')
   assert.equal(await page.locator('[data-work-today-done]').textContent(), '1')
+  // The hot summary can render before the asynchronous cold item list arrives.
+  await page.locator('.wi-sc-preview-line', { hasText: '双态合验事项' }).first().waitFor()
   // Dual-tagged item #1701 appears in BOTH blocked and needs_decision cards while openCount stays 2
   assert.equal(await page.locator('[data-status-card="blocked"]').getAttribute('data-status-count'), '1')
   assert.equal(await page.locator('[data-status-card="needs_decision"]').getAttribute('data-status-count'), '1')

@@ -1,8 +1,8 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import { createConnection } from 'node:net'
 import { basename, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   configFilePath,
   defaultConfigDir,
@@ -172,6 +172,29 @@ async function main() {
   const sub = args[0]
   const dir = defaultConfigDir()
 
+  if (sub === 'relay') {
+    const command = args.join(' ')
+    if (!/^relay (?:setup https?:\/\/\S+|pair|status|devices|revoke [\da-f-]{36}|off)$/.test(command)) {
+      throw new Error('relay setup <https://origin> | pair | status | devices | revoke <id> | off')
+    }
+    let password = ''
+    if (args[1] === 'setup' && !process.stdin.isTTY) {
+      for await (const chunk of process.stdin) password += chunk
+      password = password.trim()
+      if (password && !/^[\w+/=-]{32,128}$/.test(password)) throw new Error('请通过标准输入传入随机主机密钥')
+    }
+    const data = JSON.parse(await sendAdminCommand(dir, command + (password ? ' ' + password : '')))
+    if (data.error) throw new Error(data.error)
+    if (args[1] === 'pair') {
+      const qr = spawnSync('/usr/bin/swift', [fileURLToPath(new URL('../native/relay-qr.swift', import.meta.url))],
+        { input: data.url, encoding: 'utf8', timeout: 30_000 })
+      if (qr.status === 0) process.stdout.write(qr.stdout)
+      else console.error('二维码生成失败，请在副屏直接打开下方链接')
+      console.log('五分钟内单次有效，请勿分享或记录')
+      console.log(data.url)
+    } else console.log(JSON.stringify(data, null, 2))
+    return
+  }
   if (sub === 'mode') {
     await handleMode(dir, args.slice(1))
     return

@@ -105,6 +105,17 @@ export class Access {
     return { ok: true, cookie }
   }
 
+  registerRelay(id: string, ciphertext: string) {
+    const device = { id, label: 'Remote', hash: hash(ciphertext), channel: 'relay', at: Date.now() }
+    const next = [...this.devices, device]
+    saveJson(this.file, next)
+    this.devices = next
+  }
+
+  hasRelay(id: string, ciphertext?: string) {
+    return this.devices.some(d => d.channel === 'relay' && d.id === id && (!ciphertext || equal(d.hash, hash(ciphertext))))
+  }
+
   list() { return this.devices.map(({ id, label, channel, at }) => ({ id, label, channel, at })) }
 
   revoke(id: string) {

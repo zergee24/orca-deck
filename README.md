@@ -1,5 +1,7 @@
 # ORCA DECK
 
+[v0.4 自托管 Relay](#v04-远程-relay-副屏自托管指南)为 Mac 副屏提供端到端加密远程通道，默认关闭。
+
 > 面向 macOS 的 **Orca** 多智能体副屏中控台（`v0.3.0`），支持 **ADB 平板副屏模式** 与 **本机浏览器模式** 双形态运行。  
 > **100% 本地运行 · 零云端上传 · 零硬编码密钥 · OLED 全黑低功耗设计**
 
@@ -18,7 +20,7 @@ ORCA DECK 通过本机 Orca CLI、只读 SQLite、本地纯文件信号引擎、
 
 ---
 
-## 核心特性（v0.3.0）
+## 核心特性（v0.4.0）
 
 - **`BOT | 事项 | 态势` 同级三主舞台与 Deck Signals 通用信号引擎（V0.3）**：
   - 左侧主舞台等宽切换 **Bot 会话 / 工作事项 / 态势总览** 三视图；`态势` 视图纯本地监听 `~/.config/orca-deck/signals/*.json` 与预期清单 `signals.expected.json`，支持时钟主动超期降级、工作日放宽与 `POST /api/open-link` 安全唤起，坚持「太平静默、有事亮灯、防假绿」。
@@ -372,6 +374,52 @@ npm run build         # TypeScript 类型检查 + Vite 生产构建
 npm test              # 服务端、遥测、滑动手势与前端状态核心单测
 npm run test:browser  # 无界面 Chrome 多分辨率端到端回归（可设 DECK_TEST_CHROME）
 ```
+
+## v0.4 远程 Relay 副屏自托管指南
+
+Relay 是独立的第三条通道，在两种 Mac 运行模式下均默认关闭。启用后 Mac 主动连出，公网只需开放自托管站点的 HTTPS 和 WSS。USB、LAN 和本机管理套接字均留在 Mac。
+
+### 准备中继
+
+1. 在可信构建机上执行 `npm ci && npm run build`。将 `dist/`、`package.json`、`relay/index.ts` 和 `server/ws.ts` 按原目录放到服务器的 `/opt/orca-deck`。中继只使用 Node 内置模块，建议使用最新 Node 22 LTS 补丁版或 Node 24。
+2. 在服务器准备仅管理员可读的 `/etc/orca-deck-relay.env`（0600）。文件只需一行 `ORCA_RELAY_HOST_SECRET=<随机值>`。用密码管理器生成至少 32 字节随机值并以 base64url 表示，将同一值安全交给 Mac 管理者。避免将值放进命令行、URL、镜像或日志。
+3. 选用 [systemd 模板](deploy/relay/orca-deck-relay.service)，或在仓库根目录从已构建的前端制作单阶段非 root 容器。容器端口仅映射到回环地址。
+
+```sh
+docker build -f deploy/relay/Dockerfile -t orca-deck-relay .
+docker run --rm --read-only --env-file /etc/orca-deck-relay.env \
+  -p 127.0.0.1:8787:8787 orca-deck-relay
+```
+
+4. 选用 [Caddy](deploy/relay/Caddyfile.example) 或 [Nginx](deploy/relay/nginx-relay.conf.example)，将示例域名换成自己的专用域名。服务和容器模板启用了 `ORCA_RELAY_TRUST_PROXY=1`，因此代理必须覆盖 X-Real-IP，外部不得直连 Node。手动启动可用 `npm run relay`，默认只监听回环地址的 8787 端口，默认使用直连 IP。确认 `GET /healthz` 只返回 `{"ok":true}`。
+
+### 在 Mac 配对
+
+启动本版本的 Deck 后，在 Mac 的 zsh 终端运行以下命令。首次设置从标准输入读取主机密钥。Mac 通过本机私有管理套接字即时生效。
+
+```sh
+read -rs 'secret?Relay host secret '
+printf '%s' "$secret" | npm run manage -- relay setup https://deck.example.org
+unset secret
+npm run manage -- relay status
+npm run manage -- relay pair
+```
+
+等到 `online` 为真，用平板或手机浏览器扫描终端二维码（生成二维码需要系统 Swift 工具链）。链接仅五分钟内有效，重新生成会使上一个码失效。请勿录屏或分享。浏览器进入后清除地址栏片段，顶栏显示 **RELAY · E2EE** 即已认证。可将该站点添加到主屏幕。
+
+- `npm run manage -- relay devices` 列出授权设备。按配对时间和 ID 核对后，用 `npm run manage -- relay revoke <id>` 撤销。
+- `npm run manage -- relay off` 关闭出站连接并撤销全部远程设备，保留站点设置和钥匙串条目。需要恢复时重新 setup、pair。离线设备需等下次连接到该 Mac 才能接收撤销通知，也可手动清除站点存储。
+- 连不上时按顺序检查健康端点、代理升级头、主机密钥、两端时钟和 `relay status`。断线期间提交的答复请到 Orca 核对回执，客户端不会自动重发。更换服务器或静态壳来源前先执行 off。
+- 顶栏 MIC 需要用户授权，点击切换长开与静音。加密 PCM 经 Mac MicBridge 输出到已安装的 BlackHole 2ch。已有采音会话时远程开启会被拒绝。离开页面、断开、撤销后需要手动再次开启。
+- 远程不启用窗口感知，不提供 Mac 切换或打开链接操作。小屏详情的「切换到 Orca」仅在点击时请求本设备已授权的 `orca://`，HTTPS 态势链接也在本设备打开。拉起结果取决于本机 App 注册和浏览器许可。
+
+### 信任边界与验证
+
+中继可见匿名路由、握手、流量大小和时间。配对片段携带临时 P-256 公钥和单次口令，双方按方向校验 HMAC 后通过 ECDH、HKDF-SHA256 派生密钥。重连使用新的挑战、时间戳和双向认证。业务和 PCM 使用分向 AES-256-GCM 密钥，校验会话、严格递增序号和认证标签。每个 deck 最多八个客户端，单帧上限 512 KiB。只在自己控制的 HTTPS 域名上托管可信前端，能替换网页脚本的管理员仍可读到浏览器解密后的内容。
+
+Mac 的 `config.json` 只增加 `relay.enabled/url/deckId`。主机密钥和本机包装密钥默认保存在 macOS 钥匙串，设备主密钥加密后保存在 0600 的 `relay-keys.json`。浏览器在 IndexedDB 中保留不可导出的 CryptoKey。隔离测试可同时为 Deck 进程设置 `ORCA_RELAY_HOST_SECRET` 与 `ORCA_RELAY_MASTER_KEY`（32 字节随机值的无填充 base64url），并用单独的 `ORCA_DECK_DIR`。
+
+`npm test` 覆盖协议和权限。执行 `npm run build` 后运行 `npm run test:browser`，可通过 `DECK_RELAY_SCREENSHOTS` 指定匿名截图目录。浏览器测试使用真实 WebCrypto、临时中继、模拟 Orca 数据与发送回执、Chromium 虚拟采音、真实 MicBridge 和替代 CoreAudio 的管道接收器。硬件播放、手机 App 拉起与公网部署需在各自环境另行验证。
 
 ## License
 

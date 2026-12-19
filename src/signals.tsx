@@ -1,3 +1,4 @@
+import { remote } from './relay.ts'
 import React from 'react'
 import type { Bot, DeckSignalView, SignalsSnapshot, SignalStatus } from '../shared/types.ts'
 import type { FaultSummary } from './state.ts'
@@ -267,15 +268,15 @@ export const SignalInspector = React.memo(function SignalInspector({
               <span aria-hidden="true">›</span>
             </button>
           )}
-          {signal.deepLink && (
+          {signal.deepLink && (!remote || /^https:\/\//i.test(signal.deepLink)) && (
             <button
               type="button"
-              className="btn-secondary sig-action-btn"
-              data-signal-open-mac="true"
+              className={`btn-secondary sig-action-btn ${remote ? 'mobile-only' : ''}`}
+              data-signal-open-mac={remote ? undefined : 'true'}
               disabled={offline || privacy}
               onClick={() => void onOpenLink(signal.deepLink!)}
             >
-              <span>切到 Mac 打开 ↗</span>
+              <span>{remote ? '在本机打开 ↗' : '切到 Mac 打开 ↗'}</span>
             </button>
           )}
         </div>

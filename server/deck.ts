@@ -36,7 +36,7 @@ export function receipt(run: Run): Pick<Delivery, 'state' | 'requestId' | 'messa
 
 export class Deck {
   private cli: Orca
-  private notify: (kind?: 'full' | 'telemetry') => void
+  private notify: (kind?: 'full' | 'telemetry' | 'lens') => void
   private storage: string
   private pinnedStorage: string
   private avatars: AvatarStore
@@ -74,6 +74,8 @@ export class Deck {
   private telemetryTimer?: NodeJS.Timeout
   private busy = false
   private connected = false
+  private local = false
+  private remote = false
   readonly snapshot: Snapshot = {
     bots: [], standalone: [], automations: [], items: [], quota: [], deliveries: [], idle: false,
     sources: Object.fromEntries(Object.keys(intervals).map(key => [key, { at: null, failed: false }])) as Snapshot['sources'],
@@ -89,7 +91,7 @@ export class Deck {
   constructor(
     cli: Orca,
     dir: string,
-    notify: (kind?: 'full' | 'telemetry') => void,
+    notify: (kind?: 'full' | 'telemetry' | 'lens') => void,
     avatars = new AvatarStore(),
     readSidebarOrder: () => ReadonlyMap<string, number> = () => readBotSidebarOrder(),
     telemetry = new TelemetrySampler(),
@@ -123,7 +125,7 @@ export class Deck {
   attachContextLens(engine: ContextLensEngine) {
     this.contextLens = engine
     this.snapshot.contextLens = engine.current()
-    this.contextLens.setClientsActive(this.connected)
+    this.contextLens.setClientsActive(this.local)
   }
 
   start() {
@@ -149,7 +151,7 @@ export class Deck {
 
   syncContextLens(next?: ContextLensSnapshot) {
     this.snapshot.contextLens = next ?? this.contextLens?.current() ?? emptyContextLensSnapshot()
-    this.publish()
+    this.notify('lens')
   }
 
   private refreshTelemetry(force = false) {
@@ -179,7 +181,12 @@ export class Deck {
     }
   }
 
-  clients(connected: boolean) {
+  clients(active: boolean, channel: 'local' | 'relay' = 'local') {
+    if (channel === 'local') {
+      this.local = active
+      this.contextLens?.setClientsActive(active)
+    } else this.remote = active
+    const connected = this.local || this.remote
     if (connected) {
       if (!this.connected) {
         this.lastTry.delete('worktrees')
@@ -192,7 +199,6 @@ export class Deck {
     }
     this.connected = connected
     if (connected) this.lastTelemetryAt = 0
-    this.contextLens?.setClientsActive(connected)
   }
 
   requestRefresh(sources: readonly Source[] = ['worktrees', 'bots', 'items']) {
@@ -678,7 +684,7 @@ export class Deck {
     this.publish()
   }
 
-  async decide(number: number, decision: Decision, valid: () => boolean) {
+  async decide(number: number, decision: Decision, valid: () => boolean, remote = false) {
     const listedItem = this.snapshot.items.find(item => item.number === number)
     const listedWork = !listedItem ? (this.snapshot.workItems ?? []).find(item => item.number === number) : undefined
     const listed = listedItem
@@ -723,7 +729,7 @@ export class Deck {
         this.record(delivery)
         const run = await this.cli.raw(['orchestration', 'send', '--to', 'bot:' + latest.owner, '--item',
           String(latest.number), '--type', 'handoff', '--from', 'orca-deck', '--subject',
-          'ORCA DECK · 事项 #' + latest.number + ' 答复', '--body-file', '-'], body)
+          (remote ? 'ORCA DECK (Remote)' : 'ORCA DECK') + ' · 事项 #' + latest.number + ' 答复', '--body-file', '-'], remote ? 'ORCA DECK (Remote)\n' + body : body)
         const final = { ...delivery, ...receipt(run) }
         this.record(final)
         this.changedBots.add(listed.owner)

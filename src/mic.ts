@@ -8,7 +8,19 @@ export type MicClientSnapshot = {
   code: string | null
 }
 
+export type CaptureSocket = {
+  readonly readyState: number
+  readonly bufferedAmount: number
+  send(data: string | ArrayBuffer): void
+  close(code?: number, reason?: string): void
+  onopen: ((event: Event) => void) | null
+  onmessage: ((event: MessageEvent) => void) | null
+  onerror: ((event: Event) => void) | null
+  onclose: ((event: CloseEvent) => void) | null
+}
+
 export type MicClientCallbacks = {
+  openMic?: () => CaptureSocket
   onState: (state: MicClientSnapshot) => void
   onLevel: (level: number) => void
 }
@@ -117,7 +129,8 @@ export class RemoteMicClient {
   private sourceNode: MediaStreamAudioSourceNode | null = null
   private captureNode: AudioNode | null = null
   private silentGain: GainNode | null = null
-  private ws: WebSocket | null = null
+  private generation = 0
+  private ws: CaptureSocket | null = null
   private wsReady = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private pingTimer: ReturnType<typeof setInterval> | null = null
@@ -177,6 +190,7 @@ export class RemoteMicClient {
       return
     }
 
+    const generation = ++this.generation
     this.desiredOn = true
     this.reconnectAttempt = 0
     this.emitState({ phase: 'connecting', error: null, code: null })
@@ -193,14 +207,14 @@ export class RemoteMicClient {
         }
       })
     } catch (error) {
-      if (!this.desiredOn) return
+      if (!this.desiredOn || generation !== this.generation) return
       const mapped = mapMicMediaError(error)
       this.desiredOn = false
       this.emitState({ phase: 'error', error: mapped.message, code: mapped.code })
       return
     }
 
-    if (!this.desiredOn || this.disposed) {
+    if (!this.desiredOn || this.disposed || generation !== this.generation) {
       for (const track of stream.getTracks()) track.stop()
       return
     }
@@ -208,7 +222,7 @@ export class RemoteMicClient {
     this.stream = stream
     for (const track of stream.getAudioTracks()) {
       track.addEventListener('ended', () => {
-        if (!this.desiredOn) return
+        if (stream !== this.stream || !this.desiredOn) return
         this.teardownAll('error', '平板麦克风已被系统中断', 'track_ended')
       }, { once: true })
     }
@@ -216,10 +230,12 @@ export class RemoteMicClient {
     try {
       await this.setupAudioGraph(stream)
     } catch {
+      if (generation !== this.generation) return
       this.teardownAll('error', '音频采集初始化失败，请刷新页面后重试', 'audio_graph_failed')
       return
     }
 
+    if (generation !== this.generation) return
     if (!this.desiredOn || this.disposed) {
       this.teardownAll('off', null, null)
       return
@@ -239,10 +255,12 @@ export class RemoteMicClient {
     } catch {
       ctx = new AudioCtxCtor()
     }
+    this.audioCtx = ctx
     if (ctx.state === 'suspended') {
       await ctx.resume()
     }
 
+    if (this.audioCtx !== ctx) return
     const source = ctx.createMediaStreamSource(stream)
     const silentGain = ctx.createGain()
     silentGain.gain.value = 0
@@ -256,6 +274,7 @@ export class RemoteMicClient {
         const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' })
         blobUrl = URL.createObjectURL(blob)
         await ctx.audioWorklet.addModule(blobUrl)
+        if (this.audioCtx !== ctx) return
         const worklet = new AudioWorkletNode(ctx, WORKLET_NAME, {
           numberOfInputs: 1,
           numberOfOutputs: 1,
@@ -264,7 +283,7 @@ export class RemoteMicClient {
         })
         worklet.port.onmessage = event => {
           const payload = event.data as { pcm?: ArrayBuffer; level?: number } | null
-          if (!payload?.pcm) return
+          if (this.audioCtx !== ctx || !payload?.pcm) return
           this.handleAudioChunk(payload.pcm, typeof payload.level === 'number' ? payload.level : 0)
         }
         captureNode = worklet
@@ -275,6 +294,7 @@ export class RemoteMicClient {
       }
     }
 
+    if (this.audioCtx !== ctx) return
     if (!captureNode) {
       // Fallback for older Android WebViews without AudioWorklet support
       const processor = ctx.createScriptProcessor(1024, 1, 1)
@@ -291,7 +311,6 @@ export class RemoteMicClient {
     captureNode.connect(silentGain)
     silentGain.connect(ctx.destination)
 
-    this.audioCtx = ctx
     this.sourceNode = source
     this.captureNode = captureNode
     this.silentGain = silentGain
@@ -314,8 +333,7 @@ export class RemoteMicClient {
 
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const url = `${protocol}//${location.host}/api/mic/stream`
-    const ws = new WebSocket(url)
-    ws.binaryType = 'arraybuffer'
+    const ws: CaptureSocket = this.callbacks.openMic?.() ?? new WebSocket(url)
     this.ws = ws
     this.wsReady = false
 
@@ -371,7 +389,7 @@ export class RemoteMicClient {
       }
       if (!this.desiredOn || serverErrorHandled || this.disposed) return
 
-      if (TERMINAL_CLOSE_CODES.has(event.code)) {
+      if (this.callbacks.openMic || TERMINAL_CLOSE_CODES.has(event.code)) {
         const code = event.code === 4000 ? 'replaced'
           : event.code === 4001 ? 'revoked'
           : event.code === 4002 ? 'unsupported_platform'
@@ -427,6 +445,7 @@ export class RemoteMicClient {
   }
 
   private teardownAll(nextPhase: MicClientPhase, error: string | null, code: string | null) {
+    this.generation++
     this.desiredOn = false
     this.closeSocketOnly()
 

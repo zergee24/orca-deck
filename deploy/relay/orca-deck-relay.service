@@ -1,0 +1,20 @@
+[Unit]
+Description=ORCA DECK blind relay
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/orca-deck
+DynamicUser=yes
+EnvironmentFile=/etc/orca-deck-relay.env
+Environment=ORCA_RELAY_TRUST_PROXY=1
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning relay/index.ts
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

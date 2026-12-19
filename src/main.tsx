@@ -21,7 +21,9 @@ import {
 } from './state.ts'
 import { armClickGuard, classifySwipeAxis, consumeSuppressedClick, createClickGuard, dampedDragOffset, isEdgeGesture, resetClickGuard, resolveSwipe, type SwipeAxis } from './swipe.ts'
 import { RemoteMicClient, type MicClientSnapshot } from './mic.ts'
+import { localJump, relay, remote } from './relay.ts'
 import './style.css'
+import './relay.css'
 
 type Access = { paired: boolean; csrf: string; mode?: DeckMode }
 type StageView = 'bots' | 'items' | 'signals'
@@ -32,6 +34,11 @@ class ApiError extends Error {
 }
 async function api<T = any>(path: string, csrf?: string, body?: object, signal?: AbortSignal): Promise<T> {
   // A timed-out POST is resolved through snapshots or Mac. It is never retried here.
+  if (relay) {
+    const response = await relay.request(path, body, signal)
+    if (response.status >= 400) throw new ApiError(response.status, response.data)
+    return response.data
+  }
   const response = await fetch('/api/' + path, {
     signal: signal ?? AbortSignal.timeout(body ? 90_000 : 30_000),
     cache: 'no-store',
@@ -394,6 +401,7 @@ function Pair({ access, onPair }: { access: Access; onPair: (access: Access) => 
 }
 
 function App() {
+  const [relayStatus, setRelayStatus] = useState('正在建立加密连接')
   const [access, setAccess] = useState<Access>()
   const [snapshot, setSnapshot] = useState<Snapshot>()
   const [workItemsBundle, setWorkItemsBundle] = useState<{
@@ -451,6 +459,7 @@ function App() {
   }, [])
   useEffect(() => {
     const client = new RemoteMicClient({
+      openMic: relay?.openMic,
       onState: next => {
         setMicState(next)
         if (next.phase === 'error' && next.error) {
@@ -532,7 +541,7 @@ function App() {
     width: number
   } | null>(null)
   const wake = useWake(access?.paired === true)
-  const offline = isOffline(now, lastRef.current)
+  const offline = (remote && relayStatus !== 'online') || isOffline(now, lastRef.current)
   const offlineRef = useRef(offline)
   offlineRef.current = offline
   const initialBoot = useRef(false)
@@ -752,7 +761,7 @@ function App() {
   useEffect(() => {
     let alive = true
     async function boot() {
-      if (initialBoot.current) return
+      if (remote || initialBoot.current) return
       try {
         const result = await api<Access>('bootstrap')
         if (alive) { initialBoot.current = true; setAccess(result) }
@@ -777,6 +786,45 @@ function App() {
   }, [syncTimeState])
 
   useEffect(() => {
+    const transport = relay
+    if (!transport) return
+    const visibility = () => document.hidden ? transport.pause() : transport.resume()
+    void transport.start({
+      snapshot: acceptSnapshot,
+      telemetry: data => telemetryStore.set(data),
+      touch: () => { lastRef.current = Date.now() },
+      state: (status, reset) => {
+        setRelayStatus(status)
+        if (status === 'online') setAccess({ paired: true, csrf: '' })
+        else micClientRef.current?.stop()
+        if (reset) {
+          setAccess(undefined)
+          setSnapshot(undefined)
+          setWorkItemsBundle({ revision: '', workItems: [], orchestrationGoals: [] })
+          telemetryStore.set(undefined)
+          setSelection(undefined)
+        }
+      }
+    })
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('hashchange', transport.scan)
+    window.addEventListener('pagehide', transport.pause)
+    window.addEventListener('pageshow', transport.resume)
+    window.addEventListener('online', transport.resume)
+    window.addEventListener('offline', transport.pause)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('hashchange', transport.scan)
+      window.removeEventListener('pagehide', transport.pause)
+      window.removeEventListener('pageshow', transport.resume)
+      window.removeEventListener('online', transport.resume)
+      window.removeEventListener('offline', transport.pause)
+      transport.pause()
+    }
+  }, [acceptSnapshot])
+
+  useEffect(() => {
+    if (remote) return
     if (!access?.paired) {
       micClientRef.current?.stop()
       return
@@ -860,7 +908,7 @@ function App() {
     }
   }, [snapshot])
 
-  const liveLens = snapshot?.contextLens
+  const liveLens = remote ? undefined : snapshot?.contextLens
   const rail = resolveRightRailArbitration({
     privacy,
     selection,
@@ -901,7 +949,8 @@ function App() {
     }
   }, [])
   const togglePick = useCallback((next: Selection, sessions?: Session[]) => {
-    const resolved = toggleRightRailSelection(selectionRef.current, next)
+    const resolved = remote && selectionRef.current?.type !== next.type
+      ? next : toggleRightRailSelection(selectionRef.current, next)
     if (resolved === undefined) {
       activity.current = Date.now()
       setSelection(undefined)
@@ -910,12 +959,14 @@ function App() {
     pick(resolved, sessions)
   }, [pick])
   const focus = useCallback(async (target?: string) => {
+    if (remote) return
     if (!target || offlineRef.current || privacyRef.current) return
     try { flash((await api('focus', accessRef.current?.csrf, { target })).message) }
     catch (error) { flash(error instanceof ApiError ? error.message : 'Mac 切换回执未知，请查看 Mac') }
   }, [flash])
   const openLink = useCallback(async (url?: string) => {
     if (!url || offlineRef.current || privacyRef.current) return
+    if (remote) return localJump(url)
     try { flash((await api('open-link', accessRef.current?.csrf, { url })).message) }
     catch (error) { flash(error instanceof ApiError ? error.message : 'Mac 打开链接回执未知，请查看 Mac') }
   }, [flash])
@@ -949,13 +1000,13 @@ function App() {
   const selectedSignalForFetch = selected.type === 'signal'
     ? snapshot?.signals?.items.find(s => s.id === selected.id)
     : undefined
-  const needsColdWorkItems = stageView === 'items'
+  const needsColdWorkItems = remote || stageView === 'items'
     || selected.type === 'workItem'
     || Boolean(selectedSignalForFetch && selectedSignalForFetch.itemNumber !== undefined)
     || Boolean(selected.type === 'lens' && rail.activeLens?.matches.some(m => m.kind === 'item'))
   const serverWorkItemsRev = snapshot?.workItemsRevision ?? ''
   useEffect(() => {
-    if (!access?.paired || !needsColdWorkItems || !serverWorkItemsRev) return
+    if ((remote && relayStatus !== 'online') || !access?.paired || !needsColdWorkItems || !serverWorkItemsRev) return
     if (snapshot?.workItems !== undefined) return
     if (workItemsBundle.revision === serverWorkItemsRev) return
     const controller = new AbortController()
@@ -970,7 +1021,7 @@ function App() {
       })
       .catch(() => { /* Retry on next revision or view interaction. */ })
     return () => controller.abort()
-  }, [access?.paired, needsColdWorkItems, serverWorkItemsRev, snapshot?.workItems, workItemsBundle.revision])
+  }, [relayStatus, access?.paired, needsColdWorkItems, serverWorkItemsRev, snapshot?.workItems, workItemsBundle.revision])
 
   const onSelectSignalCard = useCallback((id: string) => togglePick({ type: 'signal', id }), [togglePick])
   const onSelectWorkItemCard = useCallback((num: number) => togglePick({ type: 'workItem', number: num }), [togglePick])
@@ -1069,6 +1120,21 @@ function App() {
     [stageView, briefingOpen, effectiveWorkLevel, workItems, effectiveWorkScope, workQuery]
   )
 
+  if (remote && !access) return <main className="relay-pair">
+    <section>
+      <div className="brand"><i className="led running" />ORCA DECK</div>
+      <div className="relay-icon" aria-hidden="true">
+        <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 15V8h7m22 0h7v7M6 33v7h7m22 0h7v-7M16 22h16v12H16zM19 22v-4a5 5 0 0 1 10 0v4m-5 5v2"/>
+        </svg>
+      </div>
+      <span className="channel-tag">RELAY · E2EE</span>
+      <h1>{relayStatus}</h1>
+      <p>在 Mac 终端运行下方命令，用这台设备扫码连接。</p>
+      <code>npm run manage -- relay pair</code>
+      <small>二维码 5 分钟内有效，仅可使用一次。</small>
+    </section>
+  </main>
   if (!access) return <main className="pair"><h1>ORCA DECK</h1><p>{offline ? '连接中断 · 正在自动重连' : '正在连接 Mac'}</p></main>
   if (!access.paired) return <Pair access={access} onPair={result => { lastRef.current = Date.now(); setNow(Date.now()); setAccess(result) }} />
 
@@ -1230,7 +1296,7 @@ function App() {
   )
 
   const mode: DeckMode = snapshot?.mode ?? access.mode ?? 'adb'
-  const showMic = mode === 'adb' || new URLSearchParams(location.search).get('mic') === '1'
+  const showMic = remote || mode === 'adb' || new URLSearchParams(location.search).get('mic') === '1'
   const serverMic = snapshot?.mic
   const micServerUnavailable = Boolean(serverMic && (!serverMic.supported || !serverMic.available))
   const micOn = micState.phase === 'on'
@@ -1256,6 +1322,7 @@ function App() {
   }
   return <main className={`deck ${privacy ? 'private' : ''} ${offline ? 'offline' : ''} ${ambient ? 'ambient' : ''}`}
     data-mode={mode}
+    data-channel={remote ? "relay" : location.protocol === "https:" ? "lan" : "usb"}
     onPointerDown={() => { activity.current = Date.now() }} onKeyDown={() => { activity.current = Date.now() }}
     onInput={() => { activity.current = Date.now() }}
     data-pixel-shift={`${x},${y}`}
@@ -1267,7 +1334,8 @@ function App() {
       <div className="top-main">
         <div className="identity">
           <span className="brand"><i className={`led ${partial || fresh === null ? 'needs' : 'ok'}`} />ORCA DECK</span>
-          <SyncMeta partial={Boolean(partial)} fresh={fresh} />
+          {remote ? <span className="channel-tag">{offline ? 'RELAY · 重连中' : 'RELAY · E2EE'}</span> :
+            <div className="local-sync"><span>{location.protocol === 'https:' ? 'LAN' : 'USB'}</span> <SyncMeta partial={Boolean(partial)} fresh={fresh} /></div>}
         </div>
         <SpeedCapsule runningCount={runningCount} selected={selected.type === 'telemetry'} onPick={onPickTelemetry} />
         <div className={`kpi-capsule ${clearSettle ? 'clear-settle' : ''}`}>
@@ -1350,6 +1418,7 @@ function App() {
           <button
             className="btn-ghost seg-btn"
             aria-pressed={privacy}
+            aria-label="隐私"
             onClick={() => { setPrivacy(!privacy); store('deck:privacy', !privacy) }}
           >
             <EyeIcon hidden={privacy} />
@@ -1373,7 +1442,7 @@ function App() {
       </div>
     </header>
 
-    <div className="deck-body" inert={offline}>
+    <div className="deck-body" inert={offline} data-detail={Boolean(selection)}>
       <section className={`wall ${stageView === 'items' ? 'wall-items-mode' : stageView === 'signals' ? 'wall-signals-mode' : ''}`}>
         <div className="wall-head">
           {/* Module 2: Collapsible Needs You Banner (0 height when empty or in Work Items mode) */}
@@ -1811,16 +1880,19 @@ function App() {
               <h1 className={item || workItem || bot || signal ? 'sensitive' : ''}>{inspectorHeading}</h1>
             </div>
           </div>
-          <button
+          {remote ? <>
+            <button className="btn-secondary mobile-only" disabled={privacy || offline} onClick={() => localJump()}>切换到 Orca</button>
+            <button className="btn-ghost mobile-only" aria-label="关闭详情" onClick={() => setSelection(undefined)}>×</button>
+          </> : <button
             className="btn-secondary mac-jump"
             disabled={!macJumpEnabled}
             onClick={handleMacJump}
           >
             切到 Mac ↗
-          </button>
+          </button>}
         </header>
 
-        {rail.showLensSlot && (
+        {!remote && rail.showLensSlot && (
           <ContextLensSlot
             priority={rail.priority}
             cueLens={rail.cueLens}
@@ -1837,6 +1909,13 @@ function App() {
               <p>隐私遮罩已开启</p>
               <small>点击顶栏「隐私」恢复详情显示</small>
             </div>
+          </div>
+        ) : remote && !selection && item ? (
+          <div className="inspector-scroll">
+            <button className="focus-card interactive alert-warn" onClick={() => pick({ type: 'item', number: item.number })}>
+              <strong className="focus-title">查看待拍板事项 ›</strong>
+              <span className="focus-sub sensitive">#{item.number} · {item.owner}</span>
+            </button>
           </div>
         ) : selected.type === 'item' ? (
           <ItemPane
@@ -2030,7 +2109,7 @@ const StandbyConsole = React.memo(function StandbyConsole({
             <span className="focus-link">查看详情 ›</span>
           </div>
           <strong className="focus-title sensitive">{errorBot.name}</strong>
-          <small className="focus-sub">存在异常会话 · 点击查看并切换 Mac</small>
+          <small className="focus-sub">{remote ? '存在异常会话 · 点击查看' : '存在异常会话 · 点击查看并切换 Mac'}</small>
         </button>
       ) : needsKind === 'unverified' ? (
         <div className="focus-card neutral">
@@ -2118,13 +2197,13 @@ const StandbyConsole = React.memo(function StandbyConsole({
       )}
     </section>
 
-    <StandbyLensFooter
+    {!remote && <StandbyLensFooter
       paused={lensPaused}
       permissionMissing={lensPermissionMissing}
       permDismissed={lensPermDismissed}
       onResume={onResumeLens}
       onDismissPerm={onDismissLensPerm}
-    />
+    />}
 
     <MotionPrefBar systemReduced={systemReduced} motionPref={motionPref} onToggle={onToggleMotion} />
   </div>
@@ -2169,7 +2248,7 @@ const SessionList = React.memo(function SessionList({ sessions, now, onFocus, er
           )}
           <small className={stalled ? 'stall-text' : s.light}>{subText}</small>
         </div>
-        <button className="btn-ghost row-jump" disabled={!s.focus} onClick={() => void onFocus(s.focus)}>切换 ↗</button>
+        {!remote && <button className="btn-ghost row-jump" disabled={!s.focus} onClick={() => void onFocus(s.focus)}>切换 ↗</button>}
       </div>
     })}
   </div>
@@ -2408,7 +2487,7 @@ const AutomationList = React.memo(function AutomationList({ automations, synced,
 
 function BotAvatarView({ bot, light }: { bot: Bot; light: Light }) {
   const [failedUrl, setFailedUrl] = useState('')
-  const url = bot.avatar?.url
+  const url = remote ? undefined : bot.avatar?.url
   const showImage = Boolean(url && failedUrl !== url)
   const kind = showImage ? (bot.avatar?.kind ?? 'upload') : 'fallback'
   const fallback = bot.avatar?.fallback || bot.name.trim().slice(0, 1) || 'B'
@@ -2644,7 +2723,7 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
 
     {showSticky && shown && (
       <div className="inspector-sticky">
-        {!shown.answerable ? (
+        {!shown.answerable ? remote ? null : (
           <button
             className="primary amber sticky-main"
             disabled={!focusTarget || offline || privacy}
@@ -2672,6 +2751,6 @@ function ItemPane({ number, listed, snapshot, csrf, offline, privacy, focusTarge
 }
 
 createRoot(document.getElementById('root')!).render(<App />)
-if (window.isSecureContext && 'serviceWorker' in navigator) {
+if (!remote && window.isSecureContext && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/sw.js').catch(() => { /* The live dashboard remains usable. */ })
 }

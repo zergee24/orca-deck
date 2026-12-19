@@ -31,13 +31,16 @@ export type MicBridgeOptions = {
   log?: (line: string) => void
 }
 
+export type MicSocket = Pick<WebSocketConnection, 'setHandlers' | 'closed' | 'close' | 'sendJson'>
+
 type MicSession = {
   id: number
   deviceId: string
-  ws: WebSocketConnection
+  ws: MicSocket
   isValid: () => boolean
   configured: boolean
   configuring: boolean
+  remote: boolean
   disposed: boolean
   sampleRate: number
   channels: 1 | 2
@@ -118,6 +121,7 @@ export class MicBridge {
   private level = 0
   private error: string | null = null
 
+  private draining: Promise<void> | null = null
   private nextSessionId = 1
   private readonly sessions = new Set<MicSession>()
   private activeSession: MicSession | null = null
@@ -299,7 +303,7 @@ export class MicBridge {
     }
   }
 
-  attachSession(ws: WebSocketConnection, deviceId: string, isValid: () => boolean) {
+  attachSession(ws: MicSocket, deviceId: string, isValid: () => boolean, remote = false) {
     if (this.stopped) {
       ws.close(1001, 'Server shutting down')
       return
@@ -310,6 +314,7 @@ export class MicBridge {
       deviceId,
       ws,
       isValid,
+      remote,
       configured: false,
       configuring: false,
       disposed: false,
@@ -448,8 +453,18 @@ export class MicBridge {
         return
       }
 
-      // Single-active guarantee: cleanly shut down any prior active session before spawning a new audio bridge.
-      if (this.activeSession && this.activeSession !== session) {
+      // A stop can arrive before the previous sink has actually exited.
+      while (this.draining) await this.draining
+      if (session.disposed || this.stopped || session.ws.closed || !session.isValid()) {
+        await this.teardownSession(session)
+        return
+      }
+      if (session.remote && this.activeSession && this.activeSession !== session) {
+        session.ws.sendJson({ type: 'error', code: 'busy', message: '麦克风正在其他设备上使用' })
+        await this.teardownSession(session, 1008, 'busy')
+        return
+      }
+      while (this.activeSession && this.activeSession !== session && !session.disposed) {
         await this.teardownSession(this.activeSession, 4000, 'replaced')
       }
 
@@ -555,7 +570,9 @@ export class MicBridge {
     const child = session.child
     session.child = null
     if (child) {
-      await this.terminateChild(child, session.exitPromise)
+      const exit = this.terminateChild(child, session.exitPromise)
+      this.draining = exit
+      try { await exit } finally { if (this.draining === exit) this.draining = null }
     }
   }
 
@@ -616,6 +633,7 @@ export class MicBridge {
     const teardowns = [...this.sessions].map(session => this.teardownSession(session, 1001, 'shutdown'))
     await Promise.all([
       ...teardowns,
+      this.draining,
       this.probeInFlight?.catch(() => {}),
       this.compileInFlight?.catch(() => {})
     ])

@@ -20,6 +20,7 @@ import { Deck } from './deck.ts'
 import { ContextLensEngine } from './context-lens.ts'
 import { checkDistFreshness, formatDistWarning, RUNTIME_DIST_SOURCE_ENTRIES } from './dist-check.ts'
 import { Web } from './http.ts'
+import { relayClient } from './relay-client.ts'
 import { MicBridge } from './mic.ts'
 import { SignalsEngine } from './signals.ts'
 
@@ -127,7 +128,11 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
   deck = new Deck(
     options.orca ?? new Orca(),
     directory,
-    kind => (kind === 'telemetry' ? web.broadcastTelemetry() : web.broadcast()),
+    kind => {
+      if (kind === 'telemetry') web.broadcastTelemetry()
+      else web.broadcast()
+      if (kind !== 'lens') relay.broadcast(kind)
+    },
     undefined,
     undefined,
     undefined,
@@ -154,10 +159,12 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     configDir: directory,
     rootDir: options.rootDir ?? dirname(distDir),
     env,
-    onStatusChange: () => web.broadcast(),
+    onStatusChange: () => { web.broadcast(); relay.broadcast() },
     log
   })
   const web = new Web(deck, access, distDir, caPath, mode, mic)
+
+  const relay = relayClient(directory, env, deck, web, access, mic)
 
   const lanEntry = mode === 'adb' && lan && lanPort !== null
     ? ({ channel: 'lan', origin: `https://${lan}:${lanPort}` } as const)
@@ -168,15 +175,17 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     connection.setTimeout(5000, () => connection.destroy())
     let input = ''
     connection.on('error', () => {})
-    connection.on('data', chunk => {
+    connection.on('data', async chunk => {
       input += chunk
-      if (input.length > 256) return connection.destroy()
+      if (input.length > 512) return connection.destroy()
       if (!input.endsWith('\n')) return
       connection.pause()
       const command = input.trim()
       try {
         let response: unknown
-        if (command === 'pair') {
+        if (command.startsWith('relay ')) {
+          response = await relay.admin(command)
+        } else if (command === 'pair') {
           response = access.pairCode()
         } else if (command === 'list') {
           response = access.list()
@@ -201,7 +210,7 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
             expiresAt: issued.expiresAt
           }
         } else if (/^revoke [\da-f-]{36}$/.test(command)) {
-          response = { revoked: web.revoke(command.slice(7)) }
+          response = access.hasRelay(command.slice(7)) ? await relay.admin('relay ' + command) : { revoked: web.revoke(command.slice(7)) }
         } else {
           response = { error: '使用 pair / open / list / status / revoke <设备 ID>' }
         }
@@ -261,6 +270,7 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     log(`ORCA DECK · ${lanEntry!.origin} · USB ${usbEntry.origin} · 本机运行 npm run manage -- pair`)
   }
 
+  relay.start()
   const heartbeat = setInterval(() => web.heartbeat(), 10_000)
   let adbKeepalive: KeepaliveController | undefined
   if (options.startDeckLoop !== false) {
@@ -278,6 +288,7 @@ export async function startDeckServer(options: StartDeckServerOptions = {}): Pro
     if (stopped) return
     stopped = true
     adbKeepalive?.stop()
+    relay.stop()
     deck.stop()
     clearInterval(heartbeat)
     await contextLens.stop()

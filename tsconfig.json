@@ -5,5 +5,5 @@
     "allowImportingTsExtensions": true, "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["node", "vite/client"]
   },
-  "include": ["server", "shared", "src", "tests"]
+  "include": ["relay", "server", "shared", "src", "tests"]
 }

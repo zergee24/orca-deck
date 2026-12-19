@@ -1,3 +1,4 @@
+import { remote } from './relay.ts'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   computeWorkBriefing,
@@ -1011,7 +1012,7 @@ export const WorkItemInspector = React.memo(function WorkItemInspector({
 
       {showSticky && shown && (
         <div className="inspector-sticky">
-          {!shown.answerable ? (
+          {!shown.answerable ? remote ? null : (
             <button
               type="button"
               className="primary amber sticky-main"

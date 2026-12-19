@@ -57,6 +57,26 @@ function fields(value: object, allowed: string[]) {
   if (Object.keys(value).some(key => !allowed.includes(key))) throw new HttpError(422, '请求包含未知字段')
 }
 
+export function parseDecision(input: Record<string, any>): Decision {
+  fields(input, ['version', 'expectedVersion', 'lastEventId', 'questionEvent', 'questionFingerprint', 'answers'])
+  const resolvedVersion = input.version ?? input.expectedVersion
+  if (!Number.isSafeInteger(resolvedVersion)
+    || (input.version !== undefined && input.expectedVersion !== undefined && input.version !== input.expectedVersion)
+    || typeof input.lastEventId !== 'string'
+    || typeof input.questionEvent !== 'string'
+    || !Array.isArray(input.answers)
+    || (input.questionFingerprint !== undefined && typeof input.questionFingerprint !== 'string')) {
+    throw new HttpError(422, '缺少题目版本')
+  }
+  return {
+    version: resolvedVersion,
+    lastEventId: input.lastEventId,
+    questionEvent: input.questionEvent,
+    ...(input.questionFingerprint !== undefined ? { questionFingerprint: input.questionFingerprint } : {}),
+    answers: input.answers
+  }
+}
+
 async function staticFile(path: string) {
   try { return await readFile(path) }
   catch (error) {
@@ -115,7 +135,7 @@ export class Web {
     }
   }
 
-  private hotSnapshotPayload() {
+  hotSnapshotPayload() {
     const { workItems: _workItems, orchestrationGoals: _orchestrationGoals, ...hot } = this.deck.snapshot
     return {
       ...hot,
@@ -125,7 +145,7 @@ export class Web {
     }
   }
 
-  private workItemsPayload() {
+  workItemsPayload() {
     return {
       workItems: this.deck.snapshot.workItems ?? [],
       workItemsSummary: this.deck.snapshot.workItemsSummary,
@@ -275,23 +295,7 @@ export class Web {
         }
         const decide = /^\/api\/items\/([1-9]\d{0,14})\/decide$/.exec(path)
         if (decide) {
-          fields(input, ['version', 'expectedVersion', 'lastEventId', 'questionEvent', 'questionFingerprint', 'answers'])
-          const resolvedVersion = input.version ?? input.expectedVersion
-          if (!Number.isSafeInteger(resolvedVersion)
-            || (input.version !== undefined && input.expectedVersion !== undefined && input.version !== input.expectedVersion)
-            || typeof input.lastEventId !== 'string'
-            || typeof input.questionEvent !== 'string'
-            || !Array.isArray(input.answers)
-            || (input.questionFingerprint !== undefined && typeof input.questionFingerprint !== 'string')) {
-            throw new HttpError(422, '缺少题目版本')
-          }
-          const decisionPayload: Decision = {
-            version: resolvedVersion,
-            lastEventId: input.lastEventId,
-            questionEvent: input.questionEvent,
-            ...(input.questionFingerprint !== undefined ? { questionFingerprint: input.questionFingerprint } : {}),
-            answers: input.answers
-          }
+          const decisionPayload = parseDecision(input)
           const result = await this.deck.decide(Number(decide[1]), decisionPayload, valid)
           if ('conflict' in result) {
             return json(res, 409, {
