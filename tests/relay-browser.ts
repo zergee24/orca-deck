@@ -63,9 +63,16 @@ async function layout(page: Page, grid = false) {
           if (br.right > a.r.right + 0.5 || sr.right > br.left + 0.5) problems.push('bot-badge-clip')
         }
       }
-      const expectedCols = innerWidth > 920 ? 3 : innerWidth < 340 ? 1 : 2
+      const expectedCols = innerWidth > 920 ? 3 : innerWidth <= 760 ? 1 : 2
       const uniqueCols = new Set(tileRects.map(t => Math.round(t.r.left))).size
       if (tiles.length >= expectedCols && uniqueCols !== expectedCols) problems.push(`bot-cols-${uniqueCols}-vs-${expectedCols}`)
+      if (innerWidth <= 760) {
+        if (botGrid.getAttribute('data-stacked') !== 'true') problems.push('bot-not-stacked')
+        if (document.querySelectorAll('.wall-pager').length > 0) problems.push('mobile-pager-visible')
+        for (let i = 1; i < tileRects.length; i++) {
+          if (tileRects[i].r.top < tileRects[i - 1].r.bottom - 0.5) problems.push('bot-tile-vertical-overlap')
+        }
+      }
     }
     const channelTag = document.querySelector<HTMLElement>('.channel-tag')
     if (channelTag && channelTag.offsetWidth) {
@@ -105,7 +112,7 @@ async function checkShell(page: Page) {
       })
     }
   })
-  assert.deepEqual(shell, { active: true, names: ['orca-deck-shell-v8'], installed: true, staticOnly: true })
+  assert.deepEqual(shell, { active: true, names: ['orca-deck-shell-v9'], installed: true, staticOnly: true })
 }
 
 async function mobileFullscreen(page: Page) {
@@ -355,7 +362,11 @@ await test('Loopback Relay with Chromium and Mac Deck runtime', async t => {
             ]
             Reflect.get(f.runtime.deck, 'notify')()
             await page.locator('.tile-name', { hasText: '发布 Bot' }).waitFor()
-            await page.waitForFunction(() => document.querySelector('.wall-page')?.textContent?.trim() === '1/2')
+            await page.waitForFunction(() =>
+              document.querySelector('.bot-grid')?.getAttribute('data-stacked') === 'true' &&
+              document.querySelectorAll('.bot-tile').length === 8 &&
+              document.querySelectorAll('.wall-pager').length === 0
+            )
             await layout(page)
             mkdirSync(dirname(fixedShot), { recursive: true })
             await page.screenshot({ path: fixedShot, animations: 'disabled' })
@@ -382,6 +393,18 @@ await test('Loopback Relay with Chromium and Mac Deck runtime', async t => {
         await page.locator('[data-briefing-close]').click()
         await page.locator('[data-status-card="all_open"]').click()
         await layout(page)
+        if (mobile) {
+          assert.equal(await page.locator('[data-work-filters-drawer="true"]').evaluate(el => (el as HTMLElement).hidden), true)
+          assert.equal(await page.locator('[data-work-filter-toggle="true"]').getAttribute('aria-expanded'), 'false')
+          await page.locator('[data-work-filter-toggle="true"]').click()
+          await page.waitForFunction(() => !(document.querySelector('[data-work-filters-drawer="true"]') as HTMLElement | null)?.hidden)
+          await layout(page)
+          await page.locator('[data-work-filters-drawer="true"] [data-rail-tag="all_open"]').click()
+          await page.waitForFunction(() => Boolean((document.querySelector('[data-work-filters-drawer="true"]') as HTMLElement | null)?.hidden))
+        } else {
+          assert.equal(await page.locator('[data-work-filter-toggle="true"]').count(), 0)
+          assert(await page.locator('.wi-tag-rail').evaluate(el => el.getBoundingClientRect().height > 30))
+        }
         await page.locator('[data-work-item-number="1701"] .wi-card-body-btn').click()
         await page.locator('.work-item-inspector').waitFor()
         await page.getByRole('heading', { name: /选哪些/ }).waitFor()

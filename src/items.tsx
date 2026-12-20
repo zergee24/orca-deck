@@ -105,12 +105,16 @@ export const WorkItemsStage = React.memo(function WorkItemsStage({
   briefingDate,
   selectedNumber,
   offline,
+  mobileLayout,
+  filtersOpen,
   onEnterScope,
   onBackToOverview,
   onSelectItem,
   onTogglePin,
   onRefresh,
-  onClearQuery
+  onQueryChange,
+  onClearQuery,
+  onCloseFilters
 }: {
   workItems: WorkItemRecord[]
   filteredItems: WorkItemRecord[]
@@ -126,12 +130,16 @@ export const WorkItemsStage = React.memo(function WorkItemsStage({
   briefingDate: string
   selectedNumber: number | null
   offline: boolean
+  mobileLayout: boolean
+  filtersOpen: boolean
   onEnterScope: (scope: WorkBoardScope) => void
   onBackToOverview: () => void
   onSelectItem: (itemNumber: number) => void
   onTogglePin: (item: WorkItemRecord) => void
   onRefresh: () => void
+  onQueryChange: (next: string) => void
   onClearQuery: () => void
+  onCloseFilters: () => void
 }) {
   const [briefingSection, setBriefingSection] = useState<BriefingSectionKey>('all')
   const briefingScrollRef = useRef<HTMLDivElement>(null)
@@ -409,40 +417,80 @@ export const WorkItemsStage = React.memo(function WorkItemsStage({
 
   const scopeLabel = activeScope === 'all_open' ? '全部未结' : workItemTagMeta[activeScope].label
 
+  const tagRail = (
+    <div className="wi-tag-rail" role="tablist" aria-label="快捷切换事项状态">
+      <button
+        type="button"
+        role="tab"
+        className={`wi-rail-pill ${activeScope === 'all_open' ? 'active' : ''}`}
+        aria-selected={activeScope === 'all_open'}
+        data-rail-tag="all_open"
+        onClick={() => onEnterScope('all_open')}
+      >
+        <span>全部未结</span>
+        <b>{summary.openCount}</b>
+      </button>
+      {WORK_ITEM_BOARD_TAGS.map(tag => {
+        const count = summary.byTag[tag] ?? 0
+        const info = workItemTagMeta[tag]
+        return (
+          <button
+            key={tag}
+            type="button"
+            role="tab"
+            className={`wi-rail-pill ${activeScope === tag ? 'active' : ''} ${count === 0 ? 'zero' : `tone-${info.tone}`}`}
+            aria-selected={activeScope === tag}
+            data-rail-tag={tag}
+            onClick={() => onEnterScope(tag)}
+          >
+            <i className={`led ${count > 0 ? info.tone : 'idle'}`} aria-hidden="true" />
+            <span>{info.short}</span>
+            <b>{count}</b>
+          </button>
+        )
+      })}
+    </div>
+  )
+
   return (
     <div className="work-stage list-mode" data-work-view="list">
-      <div className="wi-tag-rail" role="tablist" aria-label="快捷切换事项状态">
-        <button
-          type="button"
-          role="tab"
-          className={`wi-rail-pill ${activeScope === 'all_open' ? 'active' : ''}`}
-          aria-selected={activeScope === 'all_open'}
-          data-rail-tag="all_open"
-          onClick={() => onEnterScope('all_open')}
+      {mobileLayout ? (
+        <div
+          id="wi-mobile-filter-drawer"
+          className={`wi-filter-drawer ${filtersOpen ? 'open' : ''}`}
+          data-work-filters-drawer="true"
+          data-open={filtersOpen ? 'true' : 'false'}
+          hidden={!filtersOpen}
+          aria-hidden={!filtersOpen}
         >
-          <span>全部未结</span>
-          <b>{summary.openCount}</b>
-        </button>
-        {WORK_ITEM_BOARD_TAGS.map(tag => {
-          const count = summary.byTag[tag] ?? 0
-          const info = workItemTagMeta[tag]
-          return (
-            <button
-              key={tag}
-              type="button"
-              role="tab"
-              className={`wi-rail-pill ${activeScope === tag ? 'active' : ''} ${count === 0 ? 'zero' : `tone-${info.tone}`}`}
-              aria-selected={activeScope === tag}
-              data-rail-tag={tag}
-              onClick={() => onEnterScope(tag)}
-            >
-              <i className={`led ${count > 0 ? info.tone : 'idle'}`} aria-hidden="true" />
-              <span>{info.short}</span>
-              <b>{count}</b>
-            </button>
-          )
-        })}
-      </div>
+          <div className="wi-filter-drawer-inner">
+            <label className="wi-search-box wi-drawer-search" aria-label="关键词搜索工作事项">
+              <SearchIcon />
+              <input
+                type="search"
+                value={query}
+                placeholder="搜索事项 / Bot…"
+                data-work-search="true"
+                onChange={event => onQueryChange(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') onCloseFilters()
+                }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="btn-ghost wi-search-clear"
+                  aria-label="清除搜索"
+                  onClick={onClearQuery}
+                >
+                  ✕
+                </button>
+              )}
+            </label>
+            {tagRail}
+          </div>
+        </div>
+      ) : tagRail}
 
       <div className="wi-card-scroll">
         {filteredItems.length === 0 ? (

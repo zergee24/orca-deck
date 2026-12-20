@@ -12,7 +12,7 @@ import { FaultsInspector, formatSignalsNavSummary, SignalInspector, SignalsStage
 import {
   ACKED_ERRORS_KEY, acknowledgeBotError, answers, automationProgress, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
-  formatCacheHitRate, formatChannelTag, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
+  formatCacheHitRate, formatChannelTag, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isMobileViewport, isOffline,
   isSessionStalled, isTelemetryEmpty, MOTION_PREF_KEY, needsStatusKind, nextMotionPref,
   PIXEL_SHIFT_INTERVAL_MS, pixelShiftAt, pickDraft, primaryText, quotaLevel, readMotionPref,
   resolveBotGridLayout, runningMotionDurations, sessionElapsedMs, sessionSilentMs, signalTabBadge, speedDisplay, store, stored,
@@ -444,6 +444,7 @@ function App() {
   const [workLevel, setWorkLevel] = useState<'overview' | 'list'>('overview')
   const [workScope, setWorkScope] = useState<WorkBoardScope>('all_open')
   const [workQuery, setWorkQuery] = useState('')
+  const [workFiltersOpen, setWorkFiltersOpen] = useState(false)
   const [briefingOpen, setBriefingOpen] = useState(false)
   const [briefingPeriod, setBriefingPeriod] = useState<BriefingPeriod>('today')
   const [briefingDate, setBriefingDate] = useState(() => formatBeijingDate(Date.now()))
@@ -504,6 +505,7 @@ function App() {
   const [botGridLayout, setBotGridLayout] = useState<BotGridLayout>(() =>
     resolveBotGridLayout(window.innerWidth, window.innerHeight)
   )
+  const [mobileViewport, setMobileViewport] = useState(() => isMobileViewport(window.innerWidth))
   const [full, setFull] = useState(fullscreenActive)
   const [motionPref, setMotionPref] = useState<MotionPref>(() => readMotionPref())
   const systemReducedMotion = useSystemReducedMotion()
@@ -545,13 +547,22 @@ function App() {
       const stageWidth = stageRef.current?.clientWidth
       const next = resolveBotGridLayout(window.innerWidth, window.innerHeight, stageWidth)
       setBotGridLayout(cur =>
-        cur.cols === next.cols && cur.rows === next.rows && cur.pageSize === next.pageSize ? cur : next
+        cur.cols === next.cols && cur.rows === next.rows && cur.pageSize === next.pageSize && cur.stacked === next.stacked ? cur : next
       )
+      const nextMobile = isMobileViewport(window.innerWidth)
+      setMobileViewport(cur => cur === nextMobile ? cur : nextMobile)
+      if (next.stacked) {
+        gestureRef.current = null
+        dragOffsetRef.current = 0
+        setDragPhase(cur => cur === 'idle' ? cur : 'idle')
+      }
+      if (!nextMobile) setWorkFiltersOpen(false)
     }
     syncLayout()
     window.addEventListener('resize', syncLayout)
     const mqls = [
       window.matchMedia('(max-width: 920px)'),
+      window.matchMedia('(max-width: 760px)'),
       window.matchMedia('(max-width: 640px)'),
       window.matchMedia('(max-width: 339px)'),
       window.matchMedia('(min-height: 640px)')
@@ -570,7 +581,7 @@ function App() {
   }, [stageView, pairedForGrid])
   const dragOffsetRef = useRef(0)
   const clickGuard = useRef(createClickGuard())
-  const pagerRef = useRef({ visiblePage: 0, totalPages: 1, offline: false })
+  const pagerRef = useRef({ visiblePage: 0, totalPages: 1, offline: false, stacked: false })
   const gestureRef = useRef<{
     source: 'pointer' | 'touch'
     id: number
@@ -632,7 +643,7 @@ function App() {
   }, [syncPagerProgress])
 
   const beginGesture = useCallback((source: 'pointer' | 'touch', id: number, clientX: number, clientY: number) => {
-    if (pagerRef.current.offline) return
+    if (pagerRef.current.offline || pagerRef.current.stacked) return
     if (gestureRef.current) return
     resetClickGuard(clickGuard.current)
     if (isEdgeGesture(clientX, window.innerWidth)) return
@@ -1097,15 +1108,22 @@ function App() {
     activity.current = Date.now()
     setWorkScope(scope)
     setWorkLevel('list')
+    setWorkFiltersOpen(false)
   }, [])
   const onBackToWorkOverview = useCallback(() => {
     activity.current = Date.now()
     setWorkQuery('')
     setWorkLevel('overview')
+    setWorkFiltersOpen(false)
   }, [])
   const onToggleWorkPin = useCallback((entry: WorkItemRecord) => { void togglePin(entry) }, [togglePin])
   const onRefreshWork = useCallback(() => { void refreshWorkItems() }, [refreshWorkItems])
+  const onWorkQueryChange = useCallback((next: string) => {
+    activity.current = Date.now()
+    setWorkQuery(next)
+  }, [])
   const onClearWorkQuery = useCallback(() => setWorkQuery(''), [])
+  const onCloseWorkFilters = useCallback(() => setWorkFiltersOpen(false), [])
   const onPickAuto = useCallback(() => pick({ type: 'auto' }), [pick])
   const onPickTelemetry = useCallback(() => pick({ type: 'telemetry' }), [pick])
   const onPickQuota = useCallback(() => pick({ type: 'quota' }), [pick])
@@ -1219,10 +1237,10 @@ function App() {
   const bots = snapshot?.bots ?? []
   const stand = snapshot?.standalone ?? []
   const pageSize = botGridLayout.pageSize
-  const totalPages = Math.max(1, Math.ceil(bots.length / pageSize))
+  const totalPages = botGridLayout.stacked ? 1 : Math.max(1, Math.ceil(bots.length / pageSize))
   const visiblePage = Math.min(page, totalPages - 1)
-  pagerRef.current = { visiblePage, totalPages, offline }
-  const pageBots = bots.slice(visiblePage * pageSize, visiblePage * pageSize + pageSize)
+  pagerRef.current = { visiblePage, totalPages, offline, stacked: botGridLayout.stacked }
+  const pageBots = botGridLayout.stacked ? bots : bots.slice(visiblePage * pageSize, visiblePage * pageSize + pageSize)
   const totalNeeds = Math.max(1, Math.ceil(items.length / 2))
   const visibleNeeds = Math.min(needsPage, totalNeeds - 1)
   const visibleNeedsSlice = items.slice(visibleNeeds * 2, visibleNeeds * 2 + 2)
@@ -1335,7 +1353,7 @@ function App() {
         className={`wall-tab ${active === 'bots' ? 'active' : ''}`}
         data-stage-tab="bots"
         aria-selected={active === 'bots'}
-        onClick={() => { activity.current = Date.now(); setStageView('bots') }}
+        onClick={() => { activity.current = Date.now(); setWorkFiltersOpen(false); setStageView('bots') }}
       >
         <span>BOT</span>
       </button>
@@ -1345,7 +1363,7 @@ function App() {
         className={`wall-tab ${active === 'items' ? 'active' : ''}`}
         data-stage-tab="items"
         aria-selected={active === 'items'}
-        onClick={() => { activity.current = Date.now(); setStageView('items') }}
+        onClick={() => { activity.current = Date.now(); setWorkFiltersOpen(false); setStageView('items') }}
       >
         {workNeedsAttention && <i className="led needs wall-tab-dot" data-items-tab-dot="needs" aria-hidden="true" />}
         <span>事项</span>
@@ -1356,7 +1374,7 @@ function App() {
         className={`wall-tab ${active === 'signals' ? 'active' : ''}`}
         data-stage-tab="signals"
         aria-selected={active === 'signals'}
-        onClick={() => { activity.current = Date.now(); setStageView('signals') }}
+        onClick={() => { activity.current = Date.now(); setWorkFiltersOpen(false); setStageView('signals') }}
       >
         {sigBadge.tone === 'error' && <i className="led error wall-tab-dot" data-signals-tab-dot="error" aria-hidden="true" />}
         {sigBadge.tone === 'warn' && <i className="led needs wall-tab-dot" data-signals-tab-dot="warn" aria-hidden="true" />}
@@ -1575,7 +1593,7 @@ function App() {
                       <span className="chev" aria-hidden="true">›</span>
                     </button>
                   )}
-                  {totalPages > 1 && (
+                  {!botGridLayout.stacked && totalPages > 1 && (
                     <div className={`wall-pager ${dragPhase === 'dragging' ? 'dragging' : ''}`} ref={pagerRefEl}>
                       <button className="btn-ghost pager-arrow" aria-label="上一页 Bot" disabled={visiblePage === 0} onClick={() => goToPage(visiblePage - 1, -1)}>‹</button>
                       <div className="pager-dots" aria-hidden="true">
@@ -1615,7 +1633,7 @@ function App() {
                       setBriefingOpen(false)
                     }}
                   >
-                    ← 返回工作事项
+                    ← <span>返回<span className="wi-back-prefix">工作</span>事项</span>
                   </button>
                   <div className="wi-nav-scope wi-briefing-heading">
                     <strong data-briefing-title="true">工作简报</strong>
@@ -1678,20 +1696,16 @@ function App() {
                     type="button"
                     className="btn-secondary wi-back-btn wall-title"
                     data-wi-back="true"
-                    onClick={() => {
-                      activity.current = Date.now()
-                      setWorkQuery('')
-                      setWorkLevel('overview')
-                    }}
+                    onClick={onBackToWorkOverview}
                   >
-                    ← 状态看板
+                    ← <span><span className="wi-back-prefix">状态</span>看板</span>
                   </button>
                   <div className="wi-nav-scope">
                     <strong data-wi-scope-label="true">{workScopeLabel}</strong>
                     <span className="wi-nav-sep" aria-hidden="true">·</span>
                     <span className="wi-crumb-count" data-wi-scope-count={filteredWorkItems.length}>{filteredWorkItems.length}</span>
                   </div>
-                  {workItemsMeta.errors.length > 0 && (
+                  {!mobileViewport && workItemsMeta.errors.length > 0 && (
                     <span className="wi-err-pill" title={workItemsMeta.errors.join('；')} data-work-errors="true">
                       <i className="led needs" aria-hidden="true" />
                       <span>异常 {workItemsMeta.errors.length}</span>
@@ -1699,29 +1713,47 @@ function App() {
                   )}
                 </div>
                 <div className="wall-nav-right">
-                  <label className="wi-search-box" aria-label="关键词搜索工作事项">
-                    <SearchIcon />
-                    <input
-                      type="search"
-                      value={workQuery}
-                      placeholder="搜索事项 / Bot…"
-                      data-work-search="true"
-                      onChange={event => {
+                  {mobileViewport ? (
+                    <button
+                      type="button"
+                      className={`btn-secondary wi-filter-toggle ${workFiltersOpen ? 'open' : ''} ${workQuery.trim() ? 'has-query' : ''}`}
+                      data-work-filter-toggle="true"
+                      aria-expanded={workFiltersOpen}
+                      aria-controls="wi-mobile-filter-drawer"
+                      onClick={() => {
                         activity.current = Date.now()
-                        setWorkQuery(event.target.value)
+                        setWorkFiltersOpen(v => !v)
                       }}
-                    />
-                    {workQuery && (
-                      <button
-                        type="button"
-                        className="btn-ghost wi-search-clear"
-                        aria-label="清除搜索"
-                        onClick={() => setWorkQuery('')}
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </label>
+                    >
+                      <span>筛选</span>
+                      {workQuery.trim() && <i className="wi-filter-dot" data-filter-active-dot="true" aria-hidden="true" />}
+                      <span className="wi-filter-chev" aria-hidden="true">{workFiltersOpen ? '▴' : '▾'}</span>
+                    </button>
+                  ) : (
+                    <label className="wi-search-box" aria-label="关键词搜索工作事项">
+                      <SearchIcon />
+                      <input
+                        type="search"
+                        value={workQuery}
+                        placeholder="搜索事项 / Bot…"
+                        data-work-search="true"
+                        onChange={event => {
+                          activity.current = Date.now()
+                          setWorkQuery(event.target.value)
+                        }}
+                      />
+                      {workQuery && (
+                        <button
+                          type="button"
+                          className="btn-ghost wi-search-clear"
+                          aria-label="清除搜索"
+                          onClick={() => setWorkQuery('')}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </label>
+                  )}
                   <button
                     type="button"
                     className="btn-secondary wi-refresh-btn"
@@ -1736,18 +1768,24 @@ function App() {
                     type="button"
                     className="btn-secondary wi-briefing-btn standalone-btn"
                     data-briefing-btn="true"
+                    aria-label={`工作简报 · 今日完成 ${workSynced ? workItemsSummary.todayCompletedCount : '—'}`}
                     onClick={() => {
                       activity.current = Date.now()
+                      setWorkFiltersOpen(false)
                       setBriefingOpen(true)
                     }}
                   >
                     <BriefingIcon />
-                    <span>工作简报</span>
-                    <span className="wi-btn-dot" aria-hidden="true">·</span>
-                    <span className="standalone-num" data-work-today-done={workItemsSummary.todayCompletedCount}>
-                      {workSynced ? workItemsSummary.todayCompletedCount : '—'}
-                    </span>
-                    <span className="chev" aria-hidden="true">›</span>
+                    <span>{mobileViewport ? '简报' : '工作简报'}</span>
+                    {!mobileViewport && (
+                      <>
+                        <span className="wi-btn-dot" aria-hidden="true">·</span>
+                        <span className="standalone-num" data-work-today-done={workItemsSummary.todayCompletedCount}>
+                          {workSynced ? workItemsSummary.todayCompletedCount : '—'}
+                        </span>
+                        <span className="chev" aria-hidden="true">›</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </>
@@ -1776,7 +1814,9 @@ function App() {
                       data-work-search="true"
                       onChange={event => {
                         activity.current = Date.now()
-                        setWorkQuery(event.target.value)
+                        const nextVal = event.target.value
+                        setWorkQuery(nextVal)
+                        if (mobileViewport && nextVal.trim()) setWorkFiltersOpen(true)
                       }}
                     />
                     {workQuery && (
@@ -1806,11 +1846,12 @@ function App() {
                     data-briefing-btn="true"
                     onClick={() => {
                       activity.current = Date.now()
+                      setWorkFiltersOpen(false)
                       setBriefingOpen(true)
                     }}
                   >
                     <BriefingIcon />
-                    <span>工作简报</span>
+                    <span><span className="wi-briefing-prefix">工作</span>简报</span>
                     <span className="wi-btn-dot" aria-hidden="true">·</span>
                     <span className="standalone-num" data-work-today-done={workItemsSummary.todayCompletedCount}>
                       {workSynced ? workItemsSummary.todayCompletedCount : '—'}
@@ -1824,28 +1865,30 @@ function App() {
         </div>
 
         {stageView === 'bots' ? (
-          /* Benchmark Bot Wall (Preserved Untouched) */
+          /* Benchmark Bot Wall (Preserved Untouched on Tablet/Desktop; Single-Column Vertical Feed on Mobile) */
           <div
-            className="bot-stage"
+            className={`bot-stage ${botGridLayout.stacked ? 'stacked' : ''}`}
+            data-bot-layout={botGridLayout.stacked ? 'stacked' : 'paged'}
             ref={stageRef}
-            onPointerDown={handleStagePointerDown}
-            onTouchStart={handleStageTouchStart}
-            onClickCapture={handleStageClickCapture}
+            onPointerDown={botGridLayout.stacked ? undefined : handleStagePointerDown}
+            onTouchStart={botGridLayout.stacked ? undefined : handleStageTouchStart}
+            onClickCapture={botGridLayout.stacked ? undefined : handleStageClickCapture}
             onDragStart={event => event.preventDefault()}
           >
             <section
-              key={pageMotion.token}
+              key={botGridLayout.stacked ? 'stacked' : pageMotion.token}
               ref={gridRef}
-              className={`bot-grid ${dragPhase === 'dragging' ? 'dragging' : ''} ${dragPhase === 'rebounding' ? 'rebounding' : ''} ${pageMotion.direction === 1 ? 'enter-next' : pageMotion.direction === -1 ? 'enter-prev' : ''}`}
+              className={`bot-grid ${!botGridLayout.stacked && dragPhase === 'dragging' ? 'dragging' : ''} ${!botGridLayout.stacked && dragPhase === 'rebounding' ? 'rebounding' : ''} ${!botGridLayout.stacked && pageMotion.direction === 1 ? 'enter-next' : !botGridLayout.stacked && pageMotion.direction === -1 ? 'enter-prev' : ''}`}
               data-cols={botGridLayout.cols}
               data-rows={botGridLayout.rows}
+              data-stacked={botGridLayout.stacked ? 'true' : 'false'}
               aria-label="Bot 灯墙"
               style={{
                 '--bot-cols': botGridLayout.cols,
                 '--bot-rows': botGridLayout.rows,
-                ...(dragPhase === 'dragging'
+                ...(!botGridLayout.stacked && dragPhase === 'dragging'
                   ? { transform: `translate3d(${dragOffsetRef.current}px, 0, 0)` }
-                  : dragPhase === 'rebounding'
+                  : !botGridLayout.stacked && dragPhase === 'rebounding'
                     ? { transform: 'translate3d(0px, 0, 0)' }
                     : {})
               } as React.CSSProperties}
@@ -1872,25 +1915,57 @@ function App() {
                   '--run-halo-dur': `${runDur.halo}s`,
                   '--run-dot-dur': `${runDur.dot}s`
                 } : undefined
+                const summaryText = tone === 'running' && botRunCount >= 2 && elapsedText
+                  ? `最长 ${elapsedText} · ${b.sessions.length} 会话`
+                  : b.sessions.length ? `近6h · ${b.sessions.length} 个会话` : '空闲'
+                const feedSummaryText = tone === 'running' && botRunCount >= 2 && elapsedText
+                  ? `最长 ${elapsedText}`
+                  : b.sessions.length ? `近6h · ${b.sessions.length} 会话` : ''
                 return <button className={`bot-tile ${tone} ${stalledSilent !== null ? 'has-stall' : ''} ${seen ? 'glanced' : ''} ${activePulse?.faults.includes(b.id) ? 'arrival' : ''}`}
                   data-running-count={tone === 'running' ? Math.max(1, botRunCount) : undefined}
                   data-stalled={stalledSilent !== null ? 'true' : undefined}
                   style={tileStyle}
                   aria-pressed={bot?.id === b.id} key={b.id} onClick={() => togglePick({ type: 'bot', id: b.id }, b.sessions)}>
-                  <span className="tile-status"><span className="tile-state"><i className="led" /><span className="tile-state-text">{tileStateLabel(light, botRunCount, elapsedText)}</span></span>
-                    {stalledSilent !== null
-                      ? <span className="stall-pip" data-stall-badge="true">疑似卡顿 · {formatDuration(stalledSilent)}</span>
-                      : !!unread.length && <span className={`pip ${seen ? 'glanced' : ''}`}>{seen ? '已瞥' : '有更新'}</span>}</span>
-                  <span className="tile-hero">
-                    <BotAvatarView bot={b} light={tone} />
-                    <strong className="tile-name sensitive">{b.name}</strong>
-                  </span>
-                  <span className="tile-foot"><span className="lights">{b.sessions.slice(0, 4).map(s =>
-                    <i key={s.key} className={`session-led ${isSessionStalled(s, now) ? 'stall' : s.light} ${s.unread && glanced[s.key] === s.revision ? 'glanced' : ''}`} />)}
-                    {b.sessions.length > 4 && <small>+{b.sessions.length - 4}</small>}</span>
-                    <small>{tone === 'running' && botRunCount >= 2 && elapsedText
-                      ? `最长 ${elapsedText} · ${b.sessions.length} 会话`
-                      : b.sessions.length ? `近6h · ${b.sessions.length} 个会话` : '空闲'}</small></span>
+                  {botGridLayout.stacked ? (
+                    <>
+                      <BotAvatarView bot={b} light={tone} />
+                      <span className="tile-feed-body">
+                        <strong className="tile-name sensitive">{b.name}</strong>
+                        <span className="tile-feed-meta">
+                          <span className="tile-state"><i className="led" /><span className="tile-state-text">{tileStateLabel(light, botRunCount, elapsedText)}</span></span>
+                          {feedSummaryText && <small className="tile-summary">{feedSummaryText}</small>}
+                          {b.sessions.length > 0 && (
+                            <span className="lights">
+                              {b.sessions.slice(0, 4).map(s =>
+                                <i key={s.key} className={`session-led ${isSessionStalled(s, now) ? 'stall' : s.light} ${s.unread && glanced[s.key] === s.revision ? 'glanced' : ''}`} />)}
+                              {b.sessions.length > 4 && <small>+{b.sessions.length - 4}</small>}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="tile-feed-tail">
+                        {stalledSilent !== null
+                          ? <span className="stall-pip" data-stall-badge="true">疑似卡顿 · {formatDuration(stalledSilent)}</span>
+                          : !!unread.length && <span className={`pip ${seen ? 'glanced' : ''}`}>{seen ? '已瞥' : '有更新'}</span>}
+                        <span className="tile-chev" aria-hidden="true">›</span>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="tile-status"><span className="tile-state"><i className="led" /><span className="tile-state-text">{tileStateLabel(light, botRunCount, elapsedText)}</span></span>
+                        {stalledSilent !== null
+                          ? <span className="stall-pip" data-stall-badge="true">疑似卡顿 · {formatDuration(stalledSilent)}</span>
+                          : !!unread.length && <span className={`pip ${seen ? 'glanced' : ''}`}>{seen ? '已瞥' : '有更新'}</span>}</span>
+                      <span className="tile-hero">
+                        <BotAvatarView bot={b} light={tone} />
+                        <strong className="tile-name sensitive">{b.name}</strong>
+                      </span>
+                      <span className="tile-foot"><span className="lights">{b.sessions.slice(0, 4).map(s =>
+                        <i key={s.key} className={`session-led ${isSessionStalled(s, now) ? 'stall' : s.light} ${s.unread && glanced[s.key] === s.revision ? 'glanced' : ''}`} />)}
+                        {b.sessions.length > 4 && <small>+{b.sessions.length - 4}</small>}</span>
+                        <small>{summaryText}</small></span>
+                    </>
+                  )}
                 </button>
               })}
             </section>
@@ -1918,12 +1993,16 @@ function App() {
             briefingDate={briefingDate}
             selectedNumber={selected.type === 'workItem' ? selected.number : selected.type === 'item' ? selected.number : null}
             offline={offline}
+            mobileLayout={mobileViewport}
+            filtersOpen={workFiltersOpen}
             onEnterScope={onEnterWorkScope}
             onBackToOverview={onBackToWorkOverview}
             onSelectItem={onSelectWorkItemCard}
             onTogglePin={onToggleWorkPin}
             onRefresh={onRefreshWork}
+            onQueryChange={onWorkQueryChange}
             onClearQuery={onClearWorkQuery}
+            onCloseFilters={onCloseWorkFilters}
           />
         )}
 

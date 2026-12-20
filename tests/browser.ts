@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { chromium } from 'playwright-core'
 import { emptyContextLensSnapshot, emptySignalsSnapshot } from '../shared/types.ts'
@@ -1482,11 +1482,17 @@ try {
   await page.locator('[data-wi-back="true"]').click()
   await page.locator('[data-work-view="overview"]').waitFor()
 
-  // Verify 1280×800 zero overflow across Work Items L1, L2 & Briefing
+  // Verify 1280×800 zero overflow across Work Items L1, L2 & Briefing (and desktop filter rail stays expanded)
   await page.setViewportSize({ width: 1280, height: 800 })
   for (const check of [
     async () => { await page.locator('[data-work-view="overview"]').waitFor() },
-    async () => { await page.locator('[data-enter-all-open="true"]').click(); await page.locator('[data-work-view="list"]').waitFor() },
+    async () => {
+      await page.locator('[data-enter-all-open="true"]').click()
+      await page.locator('[data-work-view="list"]').waitFor()
+      assert.equal(await page.locator('[data-work-filter-toggle="true"]').count(), 0, '1280x800 must not show mobile filter toggle')
+      assert.equal(await page.locator('[data-work-filters-drawer="true"]').count(), 0, '1280x800 must not use mobile filter drawer')
+      assert(await page.locator('.wi-tag-rail').evaluate(el => el.getBoundingClientRect().height > 30), '1280x800 filter rail must stay expanded')
+    },
     async () => { await page.locator('[data-briefing-btn="true"]').click(); await page.locator('[data-work-view="briefing"]').waitFor() }
   ]) {
     await check()
@@ -1497,7 +1503,11 @@ try {
   await page.locator('[data-wi-back="true"]').click()
   await page.locator('[data-stage-tab="bots"]').click()
   await page.locator('.bot-grid').waitFor()
+  assert.equal(await page.locator('.bot-grid').getAttribute('data-cols'), '3')
+  assert.equal(await page.locator('.bot-grid').getAttribute('data-stacked'), 'false')
   await page.setViewportSize({ width: 1536, height: 1024 })
+  assert.equal(await page.locator('.bot-grid').getAttribute('data-cols'), '3')
+  assert.equal(await page.locator('.bot-grid').getAttribute('data-stacked'), 'false')
 
   // Deck Signals (Step 1): 3 equal-width tabs (BOT | 事项 | 态势), Empty State, Long-Text Signals, Fault KPI Integration & Mac Open-Link
   // 1) Verify empty signals state (Calm Tech silent tab dot, zero numeric badges on tabs, onboarding card, 4 HIG lines)
@@ -2175,6 +2185,9 @@ try {
     assert.deepEqual(wiCompactL1.cardsBad, [], `${width}x${height} work items L1 card layout/wrap issue`)
     await page.locator('[data-enter-all-open="true"]').click()
     await page.locator('[data-work-view="list"]').waitFor()
+    assert.equal(await page.locator('[data-work-filter-toggle="true"]').count(), 0, `${width}x${height} must not show mobile filter toggle`)
+    assert.equal(await page.locator('[data-work-filters-drawer="true"]').count(), 0, `${width}x${height} must not use mobile filter drawer`)
+    assert(await page.locator('.wi-tag-rail').evaluate(el => el.getBoundingClientRect().height > 30), `${width}x${height} filter rail must stay expanded`)
     const wiCompactL2 = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
     assert.deepEqual(wiCompactL2, [width, height], `${width}x${height} work items L2 overflow`)
     await page.locator('[data-briefing-btn="true"]').click()
@@ -2202,13 +2215,15 @@ try {
     assert.equal(sigCompact.cardsOverflow, false, `${width}x${height} signals card horizontal overflow`)
     await page.locator('[data-stage-tab="bots"]').click()
     await page.locator('.bot-grid').waitFor()
+    assert.equal(await page.locator('.bot-grid').getAttribute('data-cols'), '3', `${width}x${height} bots must remain 3 columns`)
+    assert.equal(await page.locator('.bot-grid').getAttribute('data-stacked'), 'false', `${width}x${height} bots must remain paged`)
   }
   await verifyCompactViewport(1143, 686)
   await verifyCompactViewport(1000, 600)
 
-  // Mobile portrait verification across 360×800, 390×844, 430×932 (2 cols) and 320×844 (1 col)
+  // Mobile portrait verification across 360×800, 390×844, 430×932 and 320×844 (single-column full vertical Bot feed + default-folded Items filter drawer)
   const savedBots = deck.snapshot.bots
-  const mobileNow = Date.now()
+  const mobileNow = await page.evaluate(() => Date.now())
   const makeSession = (key: string, light: 'idle' | 'unread' | 'running' | 'waiting', unreadFlag = false, extra: Record<string, unknown> = {}) => ({
     key,
     title: key,
@@ -2216,7 +2231,7 @@ try {
     unread: unreadFlag,
     revision: `rev_${key}`,
     updatedAt: mobileNow - 60_000,
-    ...(light === 'running' ? { stateStartedAt: mobileNow - 3 * 60_000 } : {}),
+    ...(light === 'running' ? { startedAt: mobileNow - 3 * 60_000, activityAt: mobileNow - 15_000 } : {}),
     ...extra
   })
   deck.snapshot.bots = [
@@ -2237,24 +2252,30 @@ try {
     },
     { id: 'mb-6', name: '质量巡检助手', slot: 5, avatar: { kind: 'fallback', fallback: '质' }, sessions: [makeSession('s6', 'waiting', false)] },
     { id: 'mb-7', name: '基础设施运维', slot: 6, avatar: { kind: 'fallback', fallback: '基' }, sessions: [makeSession('s7', 'idle', false)] },
-    { id: 'mb-8', name: '需求洞察分析', slot: 7, avatar: { kind: 'fallback', fallback: '需' }, sessions: [makeSession('s8', 'idle', true)] }
+    { id: 'mb-8', name: '需求洞察分析', slot: 7, avatar: { kind: 'fallback', fallback: '需' }, sessions: [makeSession('s8', 'unread', true)] },
+    { id: 'mb-9', name: '安全合规审计', slot: 8, avatar: { kind: 'fallback', fallback: '安' }, sessions: [makeSession('s9', 'idle', false)] },
+    { id: 'mb-10', name: '性能基准巡检', slot: 9, avatar: { kind: 'fallback', fallback: '性' }, sessions: [makeSession('s10', 'waiting', false)] }
   ]
+  const expectedMobileBotCount = deck.snapshot.bots.length
   deck.snapshot.items = []
   web.broadcast()
 
-  const verifyMobilePortrait = async (width: number, height: number, expectedCols: 1 | 2) => {
+  const verifyMobilePortrait = async (width: number, height: number) => {
     await page.setViewportSize({ width, height })
     const closeDetail = page.getByLabel('关闭详情')
     if (await closeDetail.isVisible()) await closeDetail.click()
     await page.locator('[data-stage-tab="bots"]').click()
-    await page.waitForFunction(cols => {
+    await page.waitForFunction((total) => {
       const grid = document.querySelector('.bot-grid')
-      return grid?.getAttribute('data-cols') === String(cols)
-    }, expectedCols)
-    const botCheck = await page.evaluate(({ w, cols }) => {
+      return grid?.getAttribute('data-cols') === '1'
+        && grid?.getAttribute('data-stacked') === 'true'
+        && grid.querySelectorAll('.bot-tile').length === total
+    }, expectedMobileBotCount)
+    const botCheck = await page.evaluate(({ w }) => {
       const html = document.documentElement
       const deckEl = document.querySelector('.deck')!
-      const grid = document.querySelector('.bot-grid')!
+      const stage = document.querySelector<HTMLElement>('.bot-stage')!
+      const grid = document.querySelector<HTMLElement>('.bot-grid')!
       const gridRect = grid.getBoundingClientRect()
       const tiles = [...grid.querySelectorAll<HTMLElement>('.bot-tile')]
       const rects = tiles.map(t => ({
@@ -2265,6 +2286,8 @@ try {
       const uniqueXs = [...new Set(rects.map(r => Math.round(r.rect.left)))]
       const overlaps: string[] = []
       const clippedCards: string[] = []
+      const narrowCards: string[] = []
+      const nonMonotonic: string[] = []
       const badTitles: string[] = []
       const badBadges: string[] = []
       for (let i = 0; i < rects.length; i++) {
@@ -2272,26 +2295,22 @@ try {
         if (a.rect.left < gridRect.left - 0.5 || a.rect.right > gridRect.right + 0.5 || a.rect.left < -0.5 || a.rect.right > w + 0.5) {
           clippedCards.push(`${a.name}(${a.rect.left.toFixed(1)}..${a.rect.right.toFixed(1)} vs ${gridRect.left.toFixed(1)}..${gridRect.right.toFixed(1)})`)
         }
-        for (let j = i + 1; j < rects.length; j++) {
-          const b = rects[j]
-          const sameRow = Math.abs(a.rect.top - b.rect.top) < 8
-          if (sameRow) {
-            const [left, right] = a.rect.left <= b.rect.left ? [a, b] : [b, a]
-            if (left.rect.left + left.rect.width > right.rect.left + 0.5) {
-              overlaps.push(`${left.name} overlaps ${right.name}`)
-            }
-          } else {
-            const [top, bottom] = a.rect.top <= b.rect.top ? [a, b] : [b, a]
-            const sameCol = Math.abs(top.rect.left - bottom.rect.left) < 8
-            if (sameCol && top.rect.bottom > bottom.rect.top + 0.5) {
-              overlaps.push(`${top.name} vertically overlaps ${bottom.name}`)
-            }
+        if (a.rect.width < gridRect.width * 0.95) {
+          narrowCards.push(`${a.name}(${a.rect.width.toFixed(1)} vs ${gridRect.width.toFixed(1)})`)
+        }
+        if (i > 0) {
+          const prev = rects[i - 1]
+          if (a.rect.top <= prev.rect.top + 0.5) {
+            nonMonotonic.push(`${prev.name}(${prev.rect.top.toFixed(1)}) -> ${a.name}(${a.rect.top.toFixed(1)})`)
+          }
+          if (prev.rect.bottom > a.rect.top + 0.5) {
+            overlaps.push(`${prev.name}(bottom=${prev.rect.bottom.toFixed(1)}) overlaps ${a.name}(top=${a.rect.top.toFixed(1)})`)
           }
         }
         const nameEl = a.el.querySelector<HTMLElement>('.tile-name')!
         const nameRect = nameEl.getBoundingClientRect()
         if (
-          nameRect.width < 100 ||
+          nameRect.width < 80 ||
           nameRect.left < a.rect.left - 0.5 ||
           nameRect.right > a.rect.right + 0.5 ||
           nameEl.scrollWidth > nameEl.clientWidth + 1 ||
@@ -2319,52 +2338,68 @@ try {
       const runningCard = rects.find(r => r.name === '发布 Bot')
       const runningStateText = runningCard?.el.querySelector('.tile-state')?.textContent?.trim() ?? ''
       const runningPipText = runningCard?.el.querySelector('.pip')?.textContent?.trim() ?? ''
-      const pagerText = document.querySelector('.wall-page')?.textContent?.trim() ?? ''
       return {
         docOverflowX: html.scrollWidth > w,
         deckOverflowX: deckEl.scrollWidth > w,
         gridOverflowX: grid.scrollWidth > grid.clientWidth + 1,
         colsAttr: grid.getAttribute('data-cols'),
+        stackedAttr: grid.getAttribute('data-stacked'),
         uniqueColCount: uniqueXs.length,
         tileCount: tiles.length,
+        pagerCount: document.querySelectorAll('.wall-pager').length,
+        stageScrollableY: stage.scrollHeight > stage.clientHeight,
         overlaps,
         clippedCards,
+        narrowCards,
+        nonMonotonic,
         badTitles,
         badBadges,
         runningStateText,
-        runningPipText,
-        pagerText,
-        expectedCols: cols
+        runningPipText
       }
-    }, { w: width, cols: expectedCols })
+    }, { w: width })
     assert.equal(botCheck.docOverflowX, false, `${width}x${height} mobile doc horizontal overflow`)
     assert.equal(botCheck.deckOverflowX, false, `${width}x${height} mobile deck horizontal overflow`)
     assert.equal(botCheck.gridOverflowX, false, `${width}x${height} mobile bot-grid horizontal overflow`)
-    assert.equal(botCheck.colsAttr, String(expectedCols))
-    assert.equal(botCheck.uniqueColCount, expectedCols, `${width}x${height} expected ${expectedCols} columns`)
-    assert.equal(botCheck.tileCount, expectedCols === 2 ? 6 : 3)
+    assert.equal(botCheck.colsAttr, '1')
+    assert.equal(botCheck.stackedAttr, 'true')
+    assert.equal(botCheck.uniqueColCount, 1, `${width}x${height} expected single-column vertical feed`)
+    assert.equal(botCheck.tileCount, expectedMobileBotCount, `${width}x${height} expected all ${expectedMobileBotCount} bots rendered without paging`)
+    assert.equal(botCheck.pagerCount, 0, `${width}x${height} pager must be hidden in mobile vertical feed`)
+    assert.equal(botCheck.stageScrollableY, true, `${width}x${height} mobile bot feed must scroll vertically`)
     assert.deepEqual(botCheck.overlaps, [], `${width}x${height} bot card overlap`)
     assert.deepEqual(botCheck.clippedCards, [], `${width}x${height} bot card clipped`)
+    assert.deepEqual(botCheck.narrowCards, [], `${width}x${height} bot card should fill container width`)
+    assert.deepEqual(botCheck.nonMonotonic, [], `${width}x${height} bot cards should increment vertically`)
     assert.deepEqual(botCheck.badTitles, [], `${width}x${height} bot title truncated/clipped`)
     assert.deepEqual(botCheck.badBadges, [], `${width}x${height} bot badge clipped`)
-    if (expectedCols === 2) {
-      assert.equal(botCheck.runningStateText, '运行中 · 2')
-      assert.equal(botCheck.runningPipText, '有更新')
-      assert.equal(botCheck.pagerText, '1/2')
-      await page.getByLabel('下一页 Bot').click()
-      await page.waitForFunction(() => document.querySelector('.wall-page')?.textContent?.trim() === '2/2')
-      assert.equal(await page.locator('.bot-tile').count(), 2)
-      await page.getByLabel('上一页 Bot').click()
-      await page.waitForFunction(() => {
-        const g = document.querySelector('.bot-grid')
-        return document.querySelector('.wall-page')?.textContent?.trim() === '1/2' &&
-          Boolean(g && !g.classList.contains('enter-prev') && !g.classList.contains('enter-next'))
-      })
-    } else {
-      assert.equal(botCheck.pagerText, '1/3')
+    assert.equal(botCheck.runningStateText, '运行中 · 2')
+    assert.equal(botCheck.runningPipText, '有更新')
+
+    // Capture 390×844 acceptance screenshot of mobile single-column Bot vertical feed when requested
+    if (width === 390 && process.env.DECK_MOBILE_BOT_FEED_SHOT) {
+      mkdirSync(dirname(process.env.DECK_MOBILE_BOT_FEED_SHOT), { recursive: true })
+      await page.screenshot({ path: process.env.DECK_MOBILE_BOT_FEED_SHOT, animations: 'disabled' })
     }
 
-    // Verify Items Tab (Level 1 + Level 2 + Briefing) zero horizontal overflow on mobile portrait
+    // Horizontal swipe on mobile single-column feed must be disabled (no drag transform / no paging)
+    const dragTileBox = (await page.locator('.bot-tile', { hasText: '数据查询与分析' }).boundingBox())!
+    await page.mouse.move(dragTileBox.x + dragTileBox.width * 0.75, dragTileBox.y + dragTileBox.height * 0.5)
+    await page.mouse.down()
+    await page.mouse.move(dragTileBox.x + dragTileBox.width * 0.2, dragTileBox.y + dragTileBox.height * 0.5, { steps: 6 })
+    const dragTransform = await page.locator('.bot-grid').evaluate(el => (el as HTMLElement).style.transform)
+    assert.equal(dragTransform, '', `${width}x${height} horizontal swipe should be disabled in stacked mode`)
+    await page.mouse.up()
+    if (await closeDetail.isVisible()) await closeDetail.click()
+
+    // Clicking a Bot card opens detail drawer; closing returns to feed
+    await page.locator('.bot-tile', { hasText: '数据查询与分析' }).click()
+    await page.locator('.deck-body[data-detail="true"]').waitFor()
+    assert.equal((await page.locator('.inspector h1').textContent())?.trim(), '数据查询与分析')
+    await page.getByLabel('关闭详情').click()
+    await page.locator('.deck-body[data-detail="false"]').waitFor()
+
+    // Verify Items Tab (Level 1 + Level 2 default-folded filters + Briefing) on mobile portrait
     await page.locator('[data-stage-tab="items"]').click()
     await page.locator('[data-work-view="overview"]').waitFor()
     const itemsL1 = await page.evaluate(w => ({
@@ -2381,18 +2416,71 @@ try {
 
     await page.locator('[data-enter-all-open="true"]').click()
     await page.locator('[data-work-view="list"]').waitFor()
-    const itemsL2 = await page.evaluate(w => {
-      const cards = [...document.querySelectorAll('.wi-item-card')]
+    const itemsL2Folded = await page.evaluate(w => {
+      const nav = document.querySelector<HTMLElement>('.wall-nav[data-nav-mode="items-list"]')!
+      const drawer = document.querySelector<HTMLElement>('[data-work-filters-drawer="true"]')!
+      const toggle = document.querySelector<HTMLElement>('[data-work-filter-toggle="true"]')!
+      const cards = [...document.querySelectorAll<HTMLElement>('.wi-item-card')]
       const uniqueXs = new Set(cards.map(c => Math.round(c.getBoundingClientRect().left)))
+      const firstCardTop = cards[0]?.getBoundingClientRect().top ?? 9999
       return {
         docOverflowX: document.documentElement.scrollWidth > w,
+        deckOverflowX: document.querySelector('.deck')!.scrollWidth > w,
+        navHeight: nav.getBoundingClientRect().height,
+        navOverflowX: nav.scrollWidth > nav.clientWidth + 1,
+        drawerHidden: drawer.hidden,
+        drawerOpen: drawer.getAttribute('data-open'),
+        drawerHeight: drawer.getBoundingClientRect().height,
+        toggleExpanded: toggle.getAttribute('aria-expanded'),
+        hasActiveDot: Boolean(toggle.querySelector('[data-filter-active-dot="true"]')),
+        firstCardTop,
+        cardCount: cards.length,
         uniqueColCount: uniqueXs.size,
         badCards: cards.filter(c => c.scrollWidth > c.clientWidth + 1 || c.getBoundingClientRect().right > w + 0.5).length
       }
     }, width)
-    assert.equal(itemsL2.docOverflowX, false, `${width}x${height} mobile items L2 doc overflow`)
-    assert(itemsL2.uniqueColCount <= 1, `${width}x${height} mobile items L2 should be single column`)
-    assert.equal(itemsL2.badCards, 0, `${width}x${height} mobile items L2 card overflow`)
+    assert.equal(itemsL2Folded.docOverflowX, false, `${width}x${height} mobile items L2 doc overflow`)
+    assert.equal(itemsL2Folded.deckOverflowX, false, `${width}x${height} mobile items L2 deck overflow`)
+    assert.equal(itemsL2Folded.navOverflowX, false, `${width}x${height} mobile items L2 nav overflow`)
+    assert(itemsL2Folded.navHeight <= 56, `${width}x${height} mobile items L2 nav should be compact single row, got ${itemsL2Folded.navHeight}`)
+    assert.equal(itemsL2Folded.drawerHidden, true, `${width}x${height} mobile items filter drawer must be hidden by default`)
+    assert.equal(itemsL2Folded.drawerOpen, 'false')
+    assert.equal(itemsL2Folded.drawerHeight, 0, `${width}x${height} mobile items filter drawer must take 0 height when folded`)
+    assert.equal(itemsL2Folded.toggleExpanded, 'false')
+    assert.equal(itemsL2Folded.hasActiveDot, false)
+    assert(itemsL2Folded.firstCardTop < 200, `${width}x${height} first work item card should appear high on first screen, got top=${itemsL2Folded.firstCardTop}`)
+    assert(itemsL2Folded.uniqueColCount <= 1, `${width}x${height} mobile items L2 should be single column`)
+    assert.equal(itemsL2Folded.badCards, 0, `${width}x${height} mobile items L2 card overflow`)
+
+    // Capture 390×844 acceptance screenshot of mobile Items Level 2 with filter drawer default-folded
+    if (width === 390 && process.env.DECK_MOBILE_ITEMS_FOLDED_SHOT) {
+      mkdirSync(dirname(process.env.DECK_MOBILE_ITEMS_FOLDED_SHOT), { recursive: true })
+      await page.screenshot({ path: process.env.DECK_MOBILE_ITEMS_FOLDED_SHOT, animations: 'disabled' })
+    }
+
+    // Expand filter drawer -> search lights dot -> pick status pill auto-folds & filters
+    await page.locator('[data-work-filter-toggle="true"]').click()
+    await page.waitForFunction(() => {
+      const d = document.querySelector<HTMLElement>('[data-work-filters-drawer="true"]')
+      return Boolean(d && !d.hidden && d.getAttribute('data-open') === 'true' && d.getBoundingClientRect().height > 100)
+    })
+    assert.equal(await page.locator('[data-work-filter-toggle="true"]').getAttribute('aria-expanded'), 'true')
+    assert.equal(await page.evaluate(w => document.documentElement.scrollWidth > w, width), false, `${width}x${height} mobile expanded drawer overflow`)
+
+    await page.locator('[data-work-filters-drawer="true"] [data-work-search="true"]').fill('超时未更新')
+    assert.equal(await page.locator('[data-filter-active-dot="true"]').count(), 1, `${width}x${height} search query should light filter active dot`)
+    assert.equal(await page.locator('[data-wi-scope-count]').textContent(), '1')
+    await page.locator('[data-work-filters-drawer="true"] [aria-label="清除搜索"]').click()
+    assert.equal(await page.locator('[data-filter-active-dot="true"]').count(), 0)
+
+    await page.locator('[data-work-filters-drawer="true"] [data-rail-tag="in_progress"]').click()
+    await page.waitForFunction(() => {
+      const d = document.querySelector<HTMLElement>('[data-work-filters-drawer="true"]')
+      return Boolean(d && d.hidden && d.getAttribute('data-open') === 'false')
+    })
+    assert.equal(await page.locator('[data-work-filter-toggle="true"]').getAttribute('aria-expanded'), 'false')
+    assert.equal(await page.locator('[data-wi-scope-label="true"]').textContent(), '处理中')
+
     await page.locator('[data-briefing-btn="true"]').click()
     await page.locator('[data-work-view="briefing"]').waitFor()
     assert.equal(await page.evaluate(w => document.documentElement.scrollWidth > w, width), false, `${width}x${height} mobile briefing overflow`)
@@ -2420,10 +2508,10 @@ try {
     await page.locator('.bot-grid').waitFor()
   }
 
-  await verifyMobilePortrait(360, 800, 2)
-  await verifyMobilePortrait(390, 844, 2)
-  await verifyMobilePortrait(430, 932, 2)
-  await verifyMobilePortrait(320, 844, 1)
+  await verifyMobilePortrait(360, 800)
+  await verifyMobilePortrait(390, 844)
+  await verifyMobilePortrait(430, 932)
+  await verifyMobilePortrait(320, 844)
   deck.snapshot.bots = savedBots
   deck.snapshot.signals = emptySignalsSnapshot()
   web.broadcast()

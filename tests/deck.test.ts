@@ -18,7 +18,7 @@ import { deliveryText, emptyTelemetry } from '../shared/types.ts'
 import {
   acknowledgeBotError, answers, automationProgress, botAlertErrorAt, botLight, botMaxRunningElapsedMs,
   botRunningCount, botStalledSilentMs, compactSessionTitle, dragDotProgress, editDraft, emptyDraft,
-  formatCacheHitRate, formatChannelTag, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isOffline,
+  formatCacheHitRate, formatChannelTag, formatDuration, formatTokens, isAlertableErrorSession, isBotErrorAcked, isMobileViewport, isOffline,
   isSessionStalled, isTelemetryEmpty, needsStatusKind, nextMotionPref, normalizeMotionPref,
   PIXEL_SHIFT_INTERVAL_MS, PIXEL_SHIFT_PATH, pixelShiftAt, pickDraft,
   quotaLevel, resolveBotGridLayout, runningMotionDurations, speedDisplay, speedMotionDurations, summarizeRunningBot, tightestQuotaWindow, tileStateLabel,
@@ -1029,22 +1029,25 @@ test('telemetry display helpers classify iridescent speed tiers, constant deep-s
   assert.equal(nextMotionPref('force'), 'auto')
 })
 
-test('resolveBotGridLayout adapts columns and pageSize across desktop, tablet, mobile, and ultra-narrow screens', () => {
-  // Wide desktop / Y900 / 1280x800 / iPlay 40 stay 3x2 = 6
-  assert.deepEqual(resolveBotGridLayout(1536, 1024), { cols: 3, rows: 2, pageSize: 6 })
-  assert.deepEqual(resolveBotGridLayout(1280, 800), { cols: 3, rows: 2, pageSize: 6 })
-  assert.deepEqual(resolveBotGridLayout(1143, 686), { cols: 3, rows: 2, pageSize: 6 })
-  assert.deepEqual(resolveBotGridLayout(1000, 600), { cols: 3, rows: 2, pageSize: 6 })
-  // Tablet portrait & mobile portrait (360 / 390 / 430 / 760) adapt to 2 columns
-  assert.deepEqual(resolveBotGridLayout(760, 844, 736), { cols: 2, rows: 3, pageSize: 6 })
-  assert.deepEqual(resolveBotGridLayout(430, 932, 406), { cols: 2, rows: 3, pageSize: 6 })
-  assert.deepEqual(resolveBotGridLayout(390, 844, 366), { cols: 2, rows: 3, pageSize: 6 })
-  assert.deepEqual(resolveBotGridLayout(360, 800, 336), { cols: 2, rows: 3, pageSize: 6 })
-  // Shorter narrow viewport adapts to 2x2 = 4
-  assert.deepEqual(resolveBotGridLayout(390, 580, 366), { cols: 2, rows: 2, pageSize: 4 })
-  // Ultra-narrow (< 340px) adapts to 1 column
-  assert.deepEqual(resolveBotGridLayout(320, 844, 296), { cols: 1, rows: 3, pageSize: 3 })
-  assert.deepEqual(resolveBotGridLayout(360, 800, 300), { cols: 1, rows: 3, pageSize: 3 })
+test('resolveBotGridLayout keeps 3x2 paged on desktop/tablet and switches mobile (<=760px) to single-column full vertical feed', () => {
+  // Wide desktop / Y900 / 1280x800 / iPlay 40 stay strictly 3x2 = 6 paged
+  assert.deepEqual(resolveBotGridLayout(1536, 1024), { cols: 3, rows: 2, pageSize: 6, stacked: false })
+  assert.deepEqual(resolveBotGridLayout(1280, 800), { cols: 3, rows: 2, pageSize: 6, stacked: false })
+  assert.deepEqual(resolveBotGridLayout(1143, 686), { cols: 3, rows: 2, pageSize: 6, stacked: false })
+  assert.deepEqual(resolveBotGridLayout(1000, 600), { cols: 3, rows: 2, pageSize: 6, stacked: false })
+  // Narrow tablet portrait (761..920) stays 2-column paged
+  assert.deepEqual(resolveBotGridLayout(820, 900, 796), { cols: 2, rows: 3, pageSize: 6, stacked: false })
+  assert.deepEqual(resolveBotGridLayout(820, 580, 796), { cols: 2, rows: 2, pageSize: 4, stacked: false })
+  // Mobile narrow screens (<= 760px: 760 / 430 / 390 / 360 / 320) use 1-column full vertical feed
+  for (const [w, h, sw] of [[760, 844, 736], [430, 932, 406], [390, 844, 366], [360, 800, 336], [390, 580, 366], [320, 844, 296]] as const) {
+    assert.deepEqual(resolveBotGridLayout(w, h, sw), { cols: 1, rows: 0, pageSize: Number.POSITIVE_INFINITY, stacked: true })
+    assert.equal(isMobileViewport(w), true)
+  }
+  assert.equal(isMobileViewport(761), false)
+  assert.equal(isMobileViewport(1000), false)
+  assert.equal(isMobileViewport(1536), false)
+  // Ultra-narrow stage container (< 312px) also falls back to stacked single column
+  assert.deepEqual(resolveBotGridLayout(800, 800, 300), { cols: 1, rows: 0, pageSize: Number.POSITIVE_INFINITY, stacked: true })
 })
 
 test('formatChannelTag omits trailing separator dot when detail text is empty', () => {

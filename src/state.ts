@@ -179,19 +179,26 @@ export const tileStateLabel = (light: Light, runningSessions: number, elapsedTex
   return primaryText(light)
 }
 
+export const MOBILE_LAYOUT_MAX_WIDTH = 760
+
+export function isMobileViewport(viewportWidth: number): boolean {
+  return viewportWidth <= MOBILE_LAYOUT_MAX_WIDTH
+}
+
 export type BotGridLayout = {
   cols: 1 | 2 | 3
-  rows: 2 | 3
+  rows: 0 | 2 | 3
   pageSize: number
+  stacked: boolean
 }
 
 export function resolveBotGridLayout(viewportWidth: number, viewportHeight: number, stageWidth?: number): BotGridLayout {
-  if (viewportWidth > 920) return { cols: 3, rows: 2, pageSize: 6 }
-  if (viewportWidth < 340 || (stageWidth !== undefined && stageWidth > 0 && stageWidth < 312)) {
-    return { cols: 1, rows: 3, pageSize: 3 }
+  if (viewportWidth > 920) return { cols: 3, rows: 2, pageSize: 6, stacked: false }
+  if (isMobileViewport(viewportWidth) || (stageWidth !== undefined && stageWidth > 0 && stageWidth < 312)) {
+    return { cols: 1, rows: 0, pageSize: Number.POSITIVE_INFINITY, stacked: true }
   }
   const rows: 2 | 3 = viewportHeight >= 640 ? 3 : 2
-  return { cols: 2, rows, pageSize: 2 * rows }
+  return { cols: 2, rows, pageSize: 2 * rows, stacked: false }
 }
 
 export function formatChannelTag(channel: string, detail?: string | null): string {
